@@ -34,3 +34,7 @@ android-debug-sdk/
 godot-debug-plugin/
 desktop-app/
 _*.js
+
+# Desktop exe build artifacts
+desktop/release/
+desktop/server/embedded-assets.cjs

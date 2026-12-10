@@ -271,9 +271,34 @@ function contentType(filePath) {
   }
 }
 
+let EMBEDDED_ASSETS = null;
+try { EMBEDDED_ASSETS = require('./embedded-assets.cjs'); } catch (_) { /* no embedded assets, use dist folder */ }
+
 function serveStatic(req, res) {
-  const distDir = path.join(__dirname, '..', 'dist');
   const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+
+  // 1) Embedded assets (single-exe build)
+  if (EMBEDDED_ASSETS) {
+    const key = urlPath === '/' ? '/index.html' : urlPath;
+    const asset = EMBEDDED_ASSETS[key] || EMBEDDED_ASSETS['/index.html'];
+    if (asset) {
+      const body = Buffer.from(asset.data, 'base64');
+      res.writeHead(200, { 'Content-Type': asset.type, 'Cache-Control': 'no-cache' });
+      res.end(body);
+      return;
+    }
+  }
+
+  // 2) Dist folder next to exe (packaged) or relative to source
+  const candidates = [
+    path.join(__dirname, '..', 'dist'),
+    path.join(path.dirname(process.execPath), 'dist'),
+    path.join(process.cwd(), 'dist'),
+  ];
+  let distDir = null;
+  for (const c of candidates) { if (fs.existsSync(path.join(c, 'index.html'))) { distDir = c; break; } }
+  if (!distDir) distDir = candidates[0];
+
   let filePath = path.join(distDir, urlPath === '/' ? 'index.html' : urlPath);
   if (!filePath.startsWith(distDir)) {
     res.writeHead(403); res.end('Forbidden'); return;
