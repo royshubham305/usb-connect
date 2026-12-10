@@ -1,0 +1,36 @@
+﻿# Node / Electron
+node_modules/
+dist/
+dist-electron/
+release/
+*.log
+npm-debug.log*
+
+# Env/local
+.env
+.env.*
+!.env.example
+*.local
+
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+.captures/
+.externalNativeBuild/
+.cxx/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# DroidBridge local config
+.droidbridge/
+
+# Local scratch / unrelated
+android-debug-sdk/
+godot-debug-plugin/
+desktop-app/
+_*.js

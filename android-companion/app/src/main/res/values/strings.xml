@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">DroidBridge Companion</string>
+    <string name="notification_channel_name">DroidBridge Server</string>
+    <string name="notification_channel_desc">Keeps the local DroidBridge server running while testing.</string>
+    <string name="notification_title">DroidBridge running</string>
+    <string name="accessibility_service_description">Allows DroidBridge to send taps, swipes, and navigation keys for local app testing over your hotspot. No data is sent to external servers.</string>
+</resources>
