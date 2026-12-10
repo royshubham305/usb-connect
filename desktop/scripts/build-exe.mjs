@@ -46,5 +46,5 @@ console.log('wrote', embeddedPath);
 fs.mkdirSync(outDir, { recursive: true });
 const outfile = path.join(outDir, 'DroidBridge.exe');
 console.log('building exe...');
-execSync(`bun build --compile "${path.join(serverDir, 'index.js')}" --outfile "${outfile}"`, { stdio: 'inherit', cwd: root });
+execSync(`bun build --compile "${path.join(serverDir, 'index.js')}" --outfile "${outfile}" --windows-hide-console`, { stdio: 'inherit', cwd: root });
 console.log('done:', outfile);

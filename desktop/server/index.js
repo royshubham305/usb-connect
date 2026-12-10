@@ -547,13 +547,24 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+function openAppWindow(url) {
+  const { spawn } = require('node:child_process');
+  const candidates = [
+    { cmd: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', args: ['--app=' + url] },
+    { cmd: 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', args: ['--app=' + url] },
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c.cmd)) {
+      try { const child = spawn(c.cmd, c.args, { detached: true, stdio: 'ignore' }); child.unref(); return true; } catch {}
+    }
+  }
+  try { spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); return true; } catch {}
+  return false;
+}
+
 server.listen(UI_PORT, '127.0.0.1', () => {
-  console.log(`DroidBridge desktop running at http://localhost:${UI_PORT}`);
-  console.log('Connect your laptop to the phone hotspot, start the companion app, then open the URL above.');
+  const url = `http://127.0.0.1:${UI_PORT}`;
+  console.log(`DroidBridge running at ${url}`);
+  console.log('Connect your laptop to the phone hotspot, then use the app window.');
+  if (process.env.NO_OPEN !== '1') openAppWindow(url);
 });
-
-
-
-
-
-
