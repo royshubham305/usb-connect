@@ -1,109 +1,137 @@
-# DroidBridge MCP
+﻿<div align="center">
 
-**Test and debug Android apps over your phone's own hotspot — no USB, no wireless ADB, no separate Wi-Fi router, no cloud.**
+# DroidBridge (usb-connect)
 
-Your Android phone provides the hotspot and runs the companion app. Your Windows laptop connects to that hotspot, discovers the phone's gateway, and talks to the companion over plain HTTP on the local network.
+**Control your Android phone from your Windows PC over the phone's hotspot.**  
+No USB cable. No ADB. No Wi-Fi router. No cloud.
 
-> Status: **Phase 1 implemented** (hotspot connection + secure pairing + device status). Phase 2+ are scaffolded/planned.
+</div>
 
-## What works now (Phase 1)
+---
 
-- Android companion app (Kotlin + Gradle, Ktor embedded server, foreground service) on port `8765`.
-- Secure pairing: 6-digit code shown on the phone -> bearer token for authenticated requests.
-- Endpoints: `GET /status`, `POST /pair/confirm`, `GET /device/info`.
-- Windows desktop app (Node + React + TypeScript, local web UI; no Electron): auto-detects the phone's hotspot gateway, pairs, shows live device info, auto-reconnect/poll.
-- MCP server (TypeScript, official `@modelcontextprotocol/sdk`): `list_devices`, `get_device_info` (real), plus `upload_apk`/`install_apk` tool definitions ready for Phase 2.
+DroidBridge lets a Windows laptop connect to an Android phone when the laptop is connected to the phone's hotspot. The phone runs a small companion app (server), and the PC uses a desktop app (or MCP tools) to pair, mirror the screen, send input, and install APKs.
 
-## Repo layout
+## Why
 
-```text
-DroidBridge/
-├── android-companion/      # Kotlin/Gradle Android app (Ktor server + foreground service)
-├── desktop-app/            # Electron + React + TypeScript dashboard
-├── mcp-server/             # MCP (stdio) server exposing DroidBridge tools
-├── android-debug-sdk/      # (Phase 6) in-app debug SDK for target apps
-├── godot-debug-plugin/     # (Phase 6) Godot addon
-└── docs/
-    └── PHASE1-VERIFICATION.md
-```
+- **No USB needed** - works over the phone hotspot
+- **No ADB / wireless debugging setup**
+- **No separate Wi-Fi router**
+- **No cloud / no external server** - direct local connection to the phone
+- **MCP support** - let an AI agent install APKs, tap, swipe, type, and capture the screen
 
-## Quick start (Phase 1)
+## What it can do
 
-1. **Phone:** build & install `android-companion/` from Android Studio, open it, allow notifications. Confirm server is RUNNING and note the pairing code.
-2. **Laptop:** connect Wi-Fi to the phone's hotspot.
-3. **Desktop:**
-   ```powershell
-   cd desktop-app
-   npm install
-   npm run dev
-   ```
-   Then open the URL shown (default `http://localhost:5173`).
-4. Click **Auto-detect phone**, enter the 6-digit code, **Pair**. You should see live device info.
+- **Pairing** - enter the 6-digit code shown on the phone
+- **Device info** - model, Android version, connection status
+- **APK install** - upload an APK from PC to phone and trigger install
+- **Screen mirror** - live MJPEG screen view in the desktop app
+- **Screen control** - tap, swipe, Back/Home/Recents, and text input
+- **MCP server** - use the same controls from OpenCode / MCP clients
 
-Full verification steps (including curl smoke test): see [`docs/PHASE1-VERIFICATION.md`](docs/PHASE1-VERIFICATION.md).
+## How it works
 
-## Run desktop as a local app (built)
+1. Phone runs the **DroidBridge companion app** and starts the local server.
+2. Laptop connects to the **phone's hotspot**.
+3. Desktop app/MCP discovers the phone (gateway) and connects.
+4. You pair once with the code shown on the phone, then control it.
 
-```powershell
-cd desktop-app
-npm install
-npm run build
-npm run start
-```
+## Quick Start (easy way)
 
-Then open `http://localhost:8787`.
+### 1) Phone (Android companion)
+- Install the companion APK on your phone (`android-companion` project).
+- Open DroidBridge on the phone.
+- Turn on **Hotspot** and connect your laptop to it.
+- Tap **Start server** in the app.
+- For screen mirroring: tap **Start screen share** and accept the Android screen-capture prompt (one-time per grant).
+- For touch/text control: enable **DroidBridge Accessibility Service** in Android settings.
 
-## MCP server
+### 2) PC (Windows desktop app)
+- Run `desktop\release\DroidBridge.exe` (or build it yourself - see below).
+- The app window opens automatically (`http://127.0.0.1:8787`).
+- Click **Discover / Connect** (or enter the phone IP), then enter the 6-digit pairing code.
+- Use:
+  - **Upload APK** / **Install APK**
+  - **Start screen view** (mirror)
+  - **Restart screen (landscape)** after rotation
+  - Tap/swipe/buttons/text input
 
-```powershell
-cd mcp-server
-npm install
-npm run build
-```
+> No USB cable needed. Your laptop just needs to be connected to the phone hotspot.
 
-Example MCP config (Qoder / OpenCode, stdio):
+## MCP (OpenCode)
 
-```json
+This repo includes an MCP server (`mcp-server/`) so agents can control the phone.
+
+Example OpenCode config (`opencode.jsonc`):
+
+```jsonc
 {
-  "mcpServers": {
-    "droidbridge": {
-      "command": "node",
-      "args": ["D:/usb connect/mcp-server/dist/index.js"],
-      "env": {
-        "DROIDBRIDGE_PORT": "8765",
-        "DROIDBRIDGE_TOKEN": "<pairing-token>"
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "droidbridge": {
+        "type": "local",
+        "command": ["node", "D:\\usb connect\\mcp-server\\dist\\index.js"]
       }
     }
   }
 }
 ```
 
-`DROIDBRIDGE_HOST` is optional; the server auto-discovers the hotspot gateway.
+Then reload OpenCode. When the phone shows a pairing code, call the `pair` tool with the code.  
+The token is saved locally (`~/.droidbridge-mcp.json`) so you don't have to re-pair every time.
 
-## Roadmap
+MCP tools include: `pair`, `connection_status`, `list_devices`, `get_device_info`, `upload_apk`, `install_apk`, `get_screen_status`, `restart_screen_capture`, `get_screenshot`, `tap`, `swipe`, `input_key`, `input_text`.
 
-- [x] **Phase 1** — Hotspot connection, discovery, secure pairing, device status
-- [ ] **Phase 2** — APK upload (SHA-256 verified) + install via `PackageInstaller`
-- [ ] **Phase 3** — Live screen mirroring (MediaProjection; requires user consent)
-- [ ] **Phase 4** — Remote tap/swipe/keyboard (AccessibilityService; user-enabled)
-- [ ] **Phase 5** — Full MCP tool workflow for agent-driven build/test loops
-- [ ] **Phase 6** — Android debug SDK + Godot plugin (in-app, for apps that integrate it)
-- [ ] **Phase 7** — Automated AI testing
+## Build from source
 
-## Important limitations (honest)
+### Android companion (APK)
+```bash
+cd android-companion
+./gradlew :app:assembleDebug
+```
+APK output: `android-companion/app/build/outputs/apk/debug/app-debug.apk`
 
-- **No USB / no ADB / no root / no separate router / no cloud** — by design.
-- **Install confirmation is still required** on an unrooted phone (Android `PackageInstaller` + "Install unknown apps" permission). This cannot be bypassed without root/system privileges.
-- **Screen capture consent is required** (MediaProjection) per session.
-- **Remote input requires** manually enabling the Accessibility service.
-- **Debugging arbitrary third-party apps' logs is not possible** on unrooted stock Android without ADB/root. The Phase 6 SDK works for apps that integrate it (including your Godot game via the plugin).
+### Desktop (dev/build)
+```bash
+cd desktop
+npm install
+npm run build
+npm run start
+```
+Open `http://127.0.0.1:8787`
 
-## Security
+### Desktop single-file EXE (Windows)
+```bash
+cd desktop
+npm run build
+npm run build:exe
+```
+Output: `desktop/release/DroidBridge.exe`
 
-- Pairing code is short-lived (5 min), one-time, and exchanged for a random bearer token.
-- All mutating/sensitive endpoints require `Authorization: Bearer <token>`.
-- Traffic is local to the hotspot LAN. Use a strong hotspot password. (TLS hardening is a planned follow-up.)
+### MCP server
+```bash
+cd mcp-server
+npm install
+npm run build
+```
+
+## Notes / limitations
+
+- Android requires user confirmation for screen capture (MediaProjection) and APK installation.
+- Touch/text control requires enabling the Accessibility service on the phone.
+- Screen mirror uses MJPEG (stable over hotspot). High-FPS/H.264 mode was removed because it was unreliable in this setup.
+- This is a local-hotspot tool (no cloud relay). Both devices must be on the same hotspot network.
+
+## Project structure
+
+```text
+android-companion/   Android app (server + screen capture + input + APK install)
+desktop/             Windows desktop UI/server (web UI + local bridge)
+mcp-server/          MCP server for agent/tool control
+docs/                Manual verification notes
+scripts/             Smoke tests
+```
 
 ## License
 
-MIT (add a LICENSE file as you prefer).
+[MIT](LICENSE)
