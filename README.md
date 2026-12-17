@@ -1,88 +1,127 @@
-﻿<div align="center">
+<div align="center">
 
-# DroidBridge (usb-connect)
+# DroidBridge
 
-**Control your Android phone from your Windows PC over the phone's hotspot.**  
-No USB cable. No ADB. No Wi-Fi router. No cloud.
+[![License: MIT](https://img.shields.io/badge/License-MIT-1a1a1a?style=for-the-badge)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/royshubham305/usb-connect?style=for-the-badge&logo=github&logoColor=white)](https://github.com/royshubham305/usb-connect)
+
+**Control your Android phone from your Windows PC over the phone hotspot.**
+
+No cable. No ADB. No router. No cloud.
+
+### Pair once, then it just connects
+
+Set up automatic pairing once and approve it on the phone. After that, the PC and phone recognise each other with a time based code. Nothing to type.
+
+Mirror the screen, tap and type, install APKs, and send files both ways, all over the phone hotspot.
 
 </div>
 
 ---
 
-DroidBridge lets a Windows laptop connect to an Android phone when the laptop is connected to the phone's hotspot. The phone runs a small companion app (server), and the PC uses a desktop app (or MCP tools) to pair, mirror the screen, send input, and install APKs.
+DroidBridge is a small set of apps that lets a Windows laptop talk straight to an Android phone. The phone runs a companion app. The laptop joins the phone hotspot. Then the desktop app finds the phone, you pair, and you control it from the PC.
 
-## Why
-
-- **No USB needed** - works over the phone hotspot
-- **No ADB / wireless debugging setup**
-- **No separate Wi-Fi router**
-- **No cloud / no external server** - direct local connection to the phone
-- **MCP support** - let an AI agent install APKs, tap, swipe, type, and capture the screen
+There is no server in the middle. Nothing goes to the cloud. Both devices just need to be on the same hotspot, and it should be a hotspot you trust. See [Security](#security-stated-plainly) below.
 
 ## What it can do
 
-- **Pairing** - automatic time-based pairing or a manual six-digit code
-- **Device info** - model, Android version, connection status
-- **APK install** - upload an APK from PC to phone and trigger install
-- **Screen mirror** - live MJPEG screen view in the desktop app
-- **Screen control** - tap, swipe, Back/Home/Recents, and text input
-- **MCP server** - use the same controls from OpenCode / MCP clients
+- **Automatic pairing.** Set it up once, compare six digits on both screens, and approve on the phone. After that, pairing happens on its own. A manual six digit code still works if you prefer it.
+- **Device info.** Model, Android version, and connection status.
+- **APK install.** Upload an APK from the PC and install it on the phone.
+- **Screen mirror.** Live MJPEG screen view in the desktop app, with Reset rotation after you turn the phone.
+- **Screen control.** Tap, swipe, Back, Home, Recents, and text input.
+- **File transfer.** Send files from PC to phone, and from phone to PC, with progress on both devices.
+- **MCP server.** Let an AI agent do the same things from OpenCode or another MCP client, including automatic pairing.
 
 ## How it works
 
-1. Phone runs the **DroidBridge companion app** and starts the local server.
-2. Laptop connects to the **phone's hotspot**.
-3. Desktop app/MCP discovers the phone (gateway) and connects.
-4. You pair once with the code shown on the phone, then control it.
+1. The phone runs the DroidBridge companion app and starts its local server.
+2. The laptop connects to the phone hotspot.
+3. The desktop app or MCP server finds the phone, the hotspot gateway, and connects to it.
+4. You pair, automatically or with a code. Then you control the phone and move files.
 
-## Quick Start (easy way)
+## Install
 
-### 1) Phone (Android companion)
-- Install the companion APK on your phone (`android-companion` project).
+There is no download release on GitHub yet. Build from source, or use the installer and portable builds described below if you have them.
+
+### Phone
+
+Install the companion APK on your phone. Build it from `android-companion`, see [Build from source](#build-from-source).
+
+### PC
+
+Two Windows options:
+
+- **Installer.** Install `desktop\release\DroidBridge-Setup.msi` for your Windows account, then launch DroidBridge from Start. Uninstall later through Windows Settings, Apps. Your received files stay in Downloads.
+- **Portable.** Run `DroidBridge-0.2.0.exe`. No install needed.
+
+If an older copy is still running, exit it in Task Manager first, so it releases port 8787. The app window opens by itself at `http://127.0.0.1:8787`.
+
+## Quick Start
+
+### 1. Phone
+
 - Open DroidBridge on the phone.
-- Turn on **Hotspot** and connect your laptop to it.
+- Turn on Hotspot and connect your laptop to it.
 - Tap **Start server** in the app.
-- For screen mirroring: tap **Start screen share** and accept the Android screen-capture prompt (one-time per grant).
-- For touch/text control: enable **DroidBridge Accessibility Service** in Android settings.
+- For screen mirroring, tap **Start screen share** and accept the Android screen capture prompt. You only need to accept it once per grant.
+- For touch and text control, turn on the DroidBridge Accessibility Service in Android settings.
 
-### 2) PC (Windows desktop app)
-- Install `desktop\release\DroidBridge-Setup.msi` for your Windows account, then launch **DroidBridge** from Start. The portable build is `DroidBridge-0.2.0.exe`. If an older copy is still running, exit it in Task Manager first so it releases port 8787.
-- The app window opens automatically (`http://127.0.0.1:8787`).
-- Open **Connection** and click **Auto-detect phone** (or enter the phone IP), then follow the setup below.
-- Use:
-  - **Upload APK** / **Install APK**
-  - **Start screen view** (mirror)
-  - **Reset rotation** after rotation
-  - Tap/swipe/buttons/text input
+### 2. PC
 
-> No USB cable needed. Your laptop just needs to be connected to the phone hotspot.
+- Launch DroidBridge. The app window opens at `http://127.0.0.1:8787`.
+- Open **Connection** and click **Auto-detect phone**, or enter the phone IP by hand.
+- Pair, using automatic pairing below or a manual code.
+- Then use Upload APK and Install APK, Start screen view, Reset rotation, File transfer, and tap, swipe, buttons, and text input.
 
-### Automatic pairing
+No USB cable needed. Your laptop just needs to be on the phone hotspot.
+
+## Automatic pairing
+
+Set this up once. After that, you do not type a code each time.
 
 1. On Android, tap **Set up automatic pairing**.
-2. On Windows, click **Enable auto-pair**. Compare the six digits on the two screens. Tap **Approve** on Android only if they match. Nothing needs to be typed. Setup expires in 90 seconds.
-3. Leave automatic date and time enabled on both devices. The apps independently calculate a six-digit code every 30 seconds (RFC 6238). No internet or Google account is needed. The local connection is still required to pair and control the phone.
+2. On Windows, click **Enable auto-pair**.
+3. Compare the six digits on the two screens. Tap **Approve** on Android only if they match. Nothing needs to be typed. Setup expires in 90 seconds.
+4. Leave automatic date and time on, on both devices. The apps each calculate a six digit code every 30 seconds, following RFC 6238. No internet and no Google account are needed. The local hotspot connection is still required to pair and control the phone.
 
-The setup key stays in Android app-private storage and in the Windows browser profile as a non-exportable CryptoKey. Use the same browser profile and local URL each time. Windows checks the phone's time-based proof before reusing or renewing its 12-hour session. The phone accepts one adjacent time step on either side and limits pairing to five attempts per 30 seconds. If a code was already used, wait for the next one.
+How it is stored and checked:
 
-**Forget phone** removes the key and session from this browser. **Set up automatic pairing → Revoke access** on Android replaces the key and cancels all sessions. To pair manually, enter the current six-digit phone code instead of saving a key. MCP has its own automatic pairing setup below.
-
-Use only a trusted hotspot. The existing HTTP connection carries pairing codes, session tokens and screen data without transport encryption. During setup, the phone encrypts the comparison code and approved setup key for a temporary Windows RSA-OAEP key.
+- The setup key stays in app private storage on Android, and in the Windows browser profile as a CryptoKey that cannot be exported. Use the same browser profile and the same local URL each time.
+- Windows checks the time based proof from the phone before it reuses or renews its 12 hour session.
+- The phone accepts one adjacent time step on either side, and limits pairing to five attempts per 30 seconds. If a code was already used, wait for the next one.
+- **Forget phone** on Windows removes the key and session from that browser.
+- **Set up automatic pairing, then Revoke access** on Android replaces the key and cancels all sessions.
+- To pair manually instead, enter the current six digit code shown on the phone. No key is saved.
+- The desktop app and the MCP server each need their own approval.
 
 ## File transfer
 
-Update both apps and keep one paired desktop open. Open **File transfer** on Windows to drag in files or choose them. The active file shows bytes and an animated percentage on each device. If a file provider does not report the size, the apps show bytes until saving finishes. Recent transfers are kept for this session. The first transfer creates the receiving folder. Files stay on the receiving device even if you disconnect.
+Update both apps first, and keep one paired desktop open.
 
-- **PC to Android** — Choose one or more files under **File transfer**, then select **Send to phone**. Find them in **Internal storage → Download → DroidBridge**. On Android 8 or 9, tap **Allow receiving files** first.
-- **Android to PC** — Tap **Choose files to send to PC** in the companion. Select the files, then click **Save** or **Save all** on Windows. Use **Open PC folder** to open **Downloads → DroidBridge** in File Explorer.
-- The phone offers only the selected files to the active session. **Cancel waiting files** clears pending offers. Select files again after restarting the server or changing sessions.
-- File transfer never installs APKs. Use a trusted hotspot because file contents travel over HTTP.
+Open **File transfer** on Windows to drag files in, or choose them. The active file shows bytes and an animated percentage on each device. If a file provider does not report the size, the apps show bytes until saving finishes. Recent transfers are kept for this session. The first transfer creates the receiving folder. Files stay on the receiving device even if you disconnect.
 
-## MCP (OpenCode)
+### PC to Android
 
-This repo includes an MCP server (`mcp-server/`) so agents can control the phone.
+Choose one or more files under File transfer, then select **Send to phone**. Find them on the phone in Internal storage, Download, DroidBridge. On Android 8 or 9, tap **Allow receiving files** first.
 
-Example OpenCode config (`opencode.jsonc`):
+### Android to PC
+
+Tap **Choose files to send to PC** in the companion app. Select the files, then click **Save** or **Save all** on Windows. Use **Open PC folder** to open Downloads, DroidBridge in File Explorer.
+
+The phone offers only the files you selected, and only to the active session. **Cancel waiting files** clears pending offers. Select files again after restarting the server or changing sessions.
+
+File transfer never installs APKs. Use the APK install action for that.
+
+## Screen mirror
+
+The mirror is a live MJPEG view in the desktop app. It is plain and steady over a hotspot. If you rotate the phone, use **Reset rotation** to fix the view.
+
+## MCP
+
+This repo has an MCP server in `mcp-server`, so an agent can control the phone with the same tools the desktop app uses.
+
+Example OpenCode config (`opencode.jsonc`). Change the path to where you built the server on your own PC:
 
 ```jsonc
 {
@@ -98,60 +137,110 @@ Example OpenCode config (`opencode.jsonc`):
 }
 ```
 
-Reload the MCP server. On Android, open **Set up automatic pairing** and call `start_auto_pair` in MCP. Compare the six digits and tap **Approve** only if they match. Keep the MCP process running until `connection_status` reports `automatic: true` and `paired: true`. The desktop and MCP each need one approval. For manual access, use `pair` with the current rotating phone code.
+Reload the MCP server. On Android, open **Set up automatic pairing**, then call `start_auto_pair` in MCP. Compare the six digits and tap Approve only if they match. Keep the MCP process running until `connection_status` reports `automatic: true` and `paired: true`.
 
-MCP tools include: `start_auto_pair`, `pair`, `connection_status`, `list_devices`, `get_device_info`, `upload_apk`, `install_apk`, `get_screen_status`, `restart_screen_capture`, `get_screenshot`, `tap`, `swipe`, `input_key`, `input_text`.
+For manual access, use `pair` with the current rotating code shown on the phone.
+
+### MCP tools
+
+| Tool | What it does |
+| --- | --- |
+| `start_auto_pair` | Start automatic pairing setup |
+| `pair` | Pair with the current six digit code from the phone |
+| `connection_status` | Check if the phone is connected and paired |
+| `list_devices` | List the phones that are available |
+| `get_device_info` | Get the phone model, Android version, and status |
+| `upload_apk` | Upload an APK from the PC to the phone |
+| `install_apk` | Install an APK that was uploaded |
+| `get_screen_status` | Check if screen sharing is on |
+| `restart_screen_capture` | Restart screen sharing, for example after rotation |
+| `get_screenshot` | Take a screenshot of the phone screen |
+| `tap` | Tap a point on the screen |
+| `swipe` | Swipe on the screen |
+| `input_key` | Press a key, like Back or Home |
+| `input_text` | Type text on the phone |
 
 ## Build from source
 
-### Android companion (APK)
+### Android companion
+
 ```bash
 cd android-companion
 ./gradlew :app:assembleDebug
 ```
-APK output: `android-companion/app/build/outputs/apk/debug/app-debug.apk`
 
-### Desktop (dev/build)
+The APK is at `android-companion/app/build/outputs/apk/debug/app-debug.apk`.
+
+### Desktop
+
 ```bash
 cd desktop
 npm install
 npm run build
 npm run start
 ```
-Open `http://127.0.0.1:8787`
 
-### Desktop single-file EXE (Windows)
+Open `http://127.0.0.1:8787`.
+
+### Desktop portable EXE for Windows
+
 ```bash
 cd desktop
 npm run build
 npm run build:exe
 ```
-Output: `desktop/release/DroidBridge.exe`
+
+The output is `desktop/release/DroidBridge.exe`. The versioned portable build is `DroidBridge-0.2.0.exe`.
 
 ### Windows installer
 
-Install WiX 4 (for example, `dotnet tool install --global wix --version 4.0.6`) and Bun. From `desktop`, run `npm run build:installer`. This builds the portable versioned EXE and a per-user x64 MSI in `release`. Uninstall through Windows Settings → Apps. Your received files remain in Downloads.
+Install WiX 4 and Bun first. For example:
+
+```bash
+dotnet tool install --global wix --version 4.0.6
+```
+
+Then, from `desktop`:
+
+```bash
+npm run build:installer
+```
+
+This builds the portable versioned EXE and a per user x64 MSI in `release`.
 
 ### MCP server
+
 ```bash
 cd mcp-server
 npm install
 npm run build
 ```
 
-## Notes / limitations
+## Security, stated plainly
 
-- Android requires user confirmation for screen capture (MediaProjection) and APK installation.
-- Touch/text control requires enabling the Accessibility service on the phone.
-- Screen mirror uses MJPEG (stable over hotspot). High-FPS/H.264 mode was removed because it was unreliable in this setup.
-- This is a local-hotspot tool (no cloud relay). Both devices must be on the same hotspot network.
+Use only a trusted hotspot.
+
+The connection between the phone and PC is HTTP, with no transport encryption. Pairing codes, session tokens, screen data, and file contents travel over that connection. Anyone who can watch that hotspot traffic could read them.
+
+During automatic pairing setup, the phone does encrypt the comparison code and the approved setup key for a temporary Windows RSA-OAEP key. That protects the setup step. It does not encrypt the normal session that follows.
+
+So the rule is simple. Use your own phone hotspot, with a strong password, and do not use DroidBridge on a shared or public network.
+
+## Limits, stated plainly
+
+- Android asks you to confirm screen capture and APK installs. That is Android, not this app. You have to tap yes on the phone.
+- Touch and text control only work after you turn on the DroidBridge Accessibility Service on the phone.
+- The mirror uses MJPEG. It is steady over a hotspot, but it is not high frame rate video. A faster H.264 mode was tried and removed, because it was not reliable in this setup.
+- This is a local hotspot tool only. There is no cloud relay. Both devices must be on the same hotspot network.
+- The desktop app is for Windows. The installer is per user, x64.
+- Automatic pairing needs the clocks on both devices to agree. Leave automatic date and time on.
 
 ## Project structure
 
 ```text
-android-companion/   Android app (server + screen capture + input + APK install)
-desktop/             Windows desktop UI/server (web UI + local bridge)
-mcp-server/          MCP server for agent/tool control
+android-companion/   Android app, server plus screen capture plus input plus APK install
+desktop/             Windows desktop UI and server, web UI plus local bridge
+mcp-server/          MCP server for agent and tool control
 docs/                Manual verification notes
 scripts/             Smoke tests
 ```
