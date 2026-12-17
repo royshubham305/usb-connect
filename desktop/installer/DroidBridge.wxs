@@ -1,0 +1,23 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="DroidBridge" Manufacturer="DroidBridge" Version="0.2.1" UpgradeCode="73C05A3E-E4C8-4151-A01F-92D2889BCEE8" Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of DroidBridge is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium"/>
+    <Icon Id="AppIcon" SourceFile="installer\bridge.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="AppIcon"/>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="DroidBridge">
+          <Component Id="DroidBridgeApp" Guid="B4B3D7F6-F6F9-4FA8-8A94-7C3120DCB458">
+            <File Id="BridgeExe" Source="release\DroidBridge-0.2.1.exe" Name="DroidBridge.exe"/>
+            <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="DroidBridge" Target="[#BridgeExe]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+            <RemoveFolder Id="CleanApp" On="uninstall" Directory="INSTALLFOLDER"/>
+            <RegistryValue Root="HKCU" Key="Software\DroidBridge" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <Feature Id="App" Title="DroidBridge">
+      <ComponentRef Id="DroidBridgeApp"/>
+    </Feature>
+  </Package>
+</Wix>

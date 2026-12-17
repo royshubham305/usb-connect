@@ -18,7 +18,13 @@ const { promisify } = require('node:util');
 const execAsync = promisify(exec);
 const DEFAULT_PORT = 8765;
 const PROBE_TIMEOUT_MS = 1500;
-const UI_PORT = Number(process.env.PORT || 8787);
+const VERSION = require('../package.json').version;
+const HOME_PORT = Number(process.env.PORT || 8787);
+let UI_PORT = HOME_PORT;
+const appMode = !!process.versions.bun && process.env.NO_OPEN !== '1';
+const windows = new Map();
+let lastUse = Date.now();
+let inFlight = 0;
 
 async function fetchWithTimeout(url, init = {}, timeoutMs = PROBE_TIMEOUT_MS) {
   const controller = new AbortController();
@@ -142,7 +148,7 @@ async function pairDevice(host, port, code, clientName) {
 async function uploadApk(host, port, token, fileName, source) {
   // source: { filePath, sha256, size }
   const { filePath, sha256, size } = source;
-  const urlPath = `/apk/upload?name=${encodeURIComponent(fileName)}&sha256=${sha256}`;
+  const urlPath = `/apk/upload?name=${encodeURIComponent(fileName)}&sha256=${sha256}&job=${encodeURIComponent(source.job || "")}`;
   console.log(`[apk/upload] forwarding ${size} bytes to phone ${host}:${port} sha256=${sha256}`);
 
   return await new Promise((resolve, reject) => {
@@ -155,7 +161,6 @@ async function uploadApk(host, port, token, fileName, source) {
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/vnd.android.package-archive',
         'Content-Length': size,
-        'X-Filename': fileName,
         'X-Sha256': sha256
       },
       timeout: 10 * 60 * 1000
@@ -271,8 +276,8 @@ function contentType(filePath) {
   }
 }
 
-let EMBEDDED_ASSETS = null;
-try { EMBEDDED_ASSETS = require('./embedded-assets.cjs'); } catch (_) { /* no embedded assets, use dist folder */ }
+// Only the Bun executable should use the snapshot from build:exe.
+const EMBEDDED_ASSETS = process.versions.bun ? require('./embedded-assets.cjs') : null;
 
 function serveStatic(req, res) {
   const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
@@ -319,6 +324,29 @@ function serveStatic(req, res) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://localhost:${UI_PORT}`);
   try {
+    if (req.method === 'POST' && url.pathname === '/api/window') {
+      const id = url.searchParams.get('id');
+      if (!id || !/^[a-f0-9-]{36}$/.test(id) || req.headers.origin !== 'http://127.0.0.1:' + UI_PORT) {
+        res.writeHead(403); res.end(); return;
+      }
+      lastUse = Date.now();
+      if (url.searchParams.has('close')) windows.delete(id);
+      else windows.set(id, lastUse);
+      res.writeHead(204); res.end(); return;
+    }
+    if (appMode && url.pathname !== '/api/health') {
+      lastUse = Date.now();
+      inFlight++;
+      let complete = false;
+      const done = () => {
+        if (complete) return;
+        complete = true;
+        inFlight--;
+        lastUse = Date.now();
+      };
+      res.once('finish', done);
+      res.once('close', done);
+    }
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
@@ -328,8 +356,12 @@ const server = http.createServer(async (req, res) => {
       });
       return res.end();
     }
+    if (req.method === 'POST' && url.pathname.startsWith('/api/files/')) {
+      const data = await require('./files.js').transfer(req, url, UI_PORT);
+      return sendJson(res, 200, data);
+    }
     if (req.method === 'GET' && url.pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, name: 'droidbridge-desktop', uiPort: UI_PORT });
+      return sendJson(res, 200, { ok: true, name: 'droidbridge-desktop', version: VERSION, uiPort: UI_PORT });
     }
     if (req.method === 'GET' && url.pathname === '/api/discover') {
       const port = Number(url.searchParams.get('port') || DEFAULT_PORT);
@@ -342,6 +374,17 @@ const server = http.createServer(async (req, res) => {
       if (!host) return sendJson(res, 400, { error: 'host is required' });
       const status = await probeStatus(host, port);
       return sendJson(res, 200, { ok: !!status, status });
+    }
+    if (req.method === 'POST' && ['/api/pair/setup/start', '/api/pair/setup/result'].includes(url.pathname)) {
+      const { host, port = DEFAULT_PORT, value } = await readBody(req);
+      if (!host || typeof value !== 'string' || !value || value.length > 800) {
+        return sendJson(res, 400, { error: 'Invalid setup request' });
+      }
+      const result = await fetchWithTimeout('http://' + host + ':' + Number(port) + url.pathname.slice(4), {
+        method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: value, redirect: 'error'
+      }, 5000);
+      const data = await result.json().catch(() => ({ error: 'Update the Android app to use automatic pairing.' }));
+      return sendJson(res, result.status, data);
     }
     if (req.method === 'POST' && url.pathname === '/api/pair') {
       const body = await readBody(req);
@@ -377,7 +420,7 @@ const server = http.createServer(async (req, res) => {
         const { size, sha256 } = await readBodyToFile(req, tmpFile);
         console.log(`[apk/upload] received ${size} bytes (sha256=${sha256}), forwarding to phone...`);
         if (!size) return sendJson(res, 400, { ok: false, error: 'Empty upload body' });
-        const result = await uploadApk(host, port, token, name, { filePath: tmpFile, sha256, size });
+        const result = await uploadApk(host, port, token, name, { filePath: tmpFile, sha256, size, job: url.searchParams.get('job') });
         console.log(`[apk/upload] success apkId=${result?.apkId || '?'}`);
         return sendJson(res, 200, result);
       } finally {
@@ -562,9 +605,54 @@ function openAppWindow(url) {
   return false;
 }
 
-server.listen(UI_PORT, '127.0.0.1', () => {
-  const url = `http://127.0.0.1:${UI_PORT}`;
-  console.log(`DroidBridge running at ${url}`);
-  console.log('Connect your laptop to the phone hotspot, then use the app window.');
-  if (process.env.NO_OPEN !== '1') openAppWindow(url);
-});
+// Large transfers may run longer than Node's default request limit.
+server.requestTimeout = 0;
+
+function listen(port) {
+  return new Promise((resolve, reject) => {
+    const failed = err => { server.off('listening', ready); reject(err); };
+    const ready = () => { server.off('error', failed); resolve(); };
+    server.once('error', failed);
+    server.once('listening', ready);
+    try { server.listen(port, '127.0.0.1'); }
+    catch (err) { server.off('error', failed); failed(err); }
+  });
+}
+
+async function launch() {
+  for (let offset = 0; offset < 10; offset++) {
+    UI_PORT = HOME_PORT + offset;
+    const url = 'http://127.0.0.1:' + UI_PORT;
+    // Check before binding. Some Windows runtimes throw before emitting 'error'.
+    const existing = await fetchWithTimeout(url + '/api/health', {redirect:'error'}, 800)
+      .then(r => r.json()).catch(() => null);
+    if (existing?.name === 'droidbridge-desktop' && existing.version === VERSION) {
+      if (process.env.NO_OPEN !== '1') openAppWindow(url);
+      return;
+    }
+    if (existing) continue;
+    try { await listen(UI_PORT); }
+    catch (err) {
+      if (err.code === 'EADDRINUSE' || err.code === 'EACCES' || /in use/i.test(err.message)) continue;
+      throw err;
+    }
+    console.log('DroidBridge running at ' + url);
+    if (process.env.NO_OPEN !== '1') openAppWindow(url);
+    if (appMode) {
+      lastUse = Date.now();
+      const timer = setInterval(() => {
+        const now = Date.now();
+        for (const [id, last] of windows) if (now - last > 180000) windows.delete(id);
+        if (!windows.size && !inFlight && now - lastUse > 30000) {
+          clearInterval(timer);
+          server.close(() => process.exit(0));
+        }
+      }, 5000);
+      timer.unref();
+    }
+    return;
+  }
+  throw new Error('No local DroidBridge port available.');
+}
+
+launch().catch(error => { console.error(error.message); process.exitCode = 1; });

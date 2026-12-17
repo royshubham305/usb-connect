@@ -1,4 +1,5 @@
-﻿import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { beginSetup, phoneCode, protect } from './pairing.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import fs from 'node:fs/promises';
@@ -12,7 +13,7 @@ import { discoverDevice, probeStatus } from './discovery.js';
  * Env:
  *   DROIDBRIDGE_HOST  - phone/gateway IP (auto-discovered if omitted)
  *   DROIDBRIDGE_PORT  - default 8765
- *   DROIDBRIDGE_TOKEN - pairing token (required for authenticated endpoints)
+ *   DROIDBRIDGE_TOKEN - optional explicit token override
  *
  * Token persistence:
  *   After a successful pair, host/port/token are saved to ~/.droidbridge-mcp.json
@@ -21,13 +22,15 @@ import { discoverDevice, probeStatus } from './discovery.js';
 
 const CONFIG_PATH = path.join(os.homedir(), '.droidbridge-mcp.json');
 
-type SavedConfig = { host?: string; port?: number; token?: string; deviceName?: string; pairedAt?: string };
+type SavedConfig = { setupKey?: string; host?: string; port?: number; token?: string; deviceName?: string; pairedAt?: string };
 
 async function loadSavedConfig(): Promise<SavedConfig> {
   try { return JSON.parse(await fs.readFile(CONFIG_PATH, 'utf8')) as SavedConfig; } catch { return {}; }
 }
 async function saveConfig(cfg: SavedConfig): Promise<void> {
-  await fs.writeFile(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+  const tmp = CONFIG_PATH + '.' + process.pid + '.tmp';
+  await fs.writeFile(tmp, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  await fs.rename(tmp, CONFIG_PATH);
 }
 
 const saved = await loadSavedConfig();
@@ -35,10 +38,16 @@ let PORT = Number(process.env.DROIDBRIDGE_PORT || saved.port || '8765');
 let cachedHost: string | null = process.env.DROIDBRIDGE_HOST || saved.host || null;
 let cachedToken: string | null = process.env.DROIDBRIDGE_TOKEN || saved.token || null;
 
-async function resolveHost(): Promise<{ host: string; port: number }> {
+let setupKey: Buffer | null = !process.env.DROIDBRIDGE_TOKEN && saved.setupKey ? Buffer.from(protect(saved.setupKey, true), 'base64') : null;
+let pending = false;
+let setupError: string | undefined;
+let renewing: Promise<void> | undefined;
+let lastAttempt = -1;
+
+async function resolveHost() {
   if (cachedHost) {
     const s = await probeStatus(cachedHost, PORT);
-    if (s) return { host: cachedHost, port: PORT };
+    if (s) return { host: cachedHost, port: PORT, status: s };
   }
   const found = await discoverDevice(PORT);
   if (!found) {
@@ -47,42 +56,78 @@ async function resolveHost(): Promise<{ host: string; port: number }> {
       'You can also set DROIDBRIDGE_HOST.'
     );
   }
-  cachedHost = found.host;
-  return { host: found.host, port: found.port };
+  return found;
 }
 
-function authHeaders(): Record<string, string> {
-  if (!cachedToken) throw new Error('Not paired. Call the "pair" tool with the 6-digit code shown on the phone (or set DROIDBRIDGE_TOKEN).');
-  return { Authorization: `Bearer ${cachedToken}` };
-}
+type Target = Awaited<ReturnType<typeof resolveHost>>;
 
-async function apiGet(p: string, auth = false): Promise<any> {
-  const { host, port } = await resolveHost();
-  const headers: Record<string, string> = auth ? authHeaders() : {};
-  const res = await fetch(`http://${host}:${port}${p}`, { headers, signal: AbortSignal.timeout(10000) });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as any).error || `HTTP ${res.status} for ${p}`);
-  return data;
-}
-
-async function apiPost(p: string, body: any, auth = false): Promise<any> {
-  const { host, port } = await resolveHost();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(auth ? authHeaders() : {}) };
-  const res = await fetch(`http://${host}:${port}${p}`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30000)
+async function pairAt(host: string, port: number, code: string, key: Buffer | null) {
+  const res = await fetch('http://' + host + ':' + port + '/pair/confirm', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code, clientName: 'opencode-mcp' }),
+    signal: AbortSignal.timeout(10000), redirect: 'error'
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as any).error || `HTTP ${res.status} for ${p}`);
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok || !data.token) throw new Error(data.error || 'Pairing failed.');
+  const cfg = { host, port, token: data.token, deviceName: data.deviceName,
+    pairedAt: new Date().toISOString(), setupKey: key ? protect(key.toString('base64')) : undefined };
+  await saveConfig(cfg);
+  cachedHost = host;
+  PORT = port;
+  cachedToken = data.token;
+  setupKey = key;
+  setupError = undefined;
+  return data.deviceName;
+}
+
+async function renew(target: Target) {
+  if (renewing) return renewing;
+  if (!setupKey) throw new Error('Session missing or expired. Use start_auto_pair or pair.');
+  const step = Math.floor(Date.now()/30000);
+  const code = phoneCode(setupKey, target.status.phoneProof, step);
+  if (step === lastAttempt) throw new Error('Waiting for the next 30-second code. Retry shortly.');
+  lastAttempt = step;
+  renewing = pairAt(target.host, target.port, code, setupKey).then(() => {}).finally(() => { renewing = undefined; });
+  return renewing;
+}
+
+async function request(p: string, init: RequestInit, auth: boolean, timeout: number, target?: Target) {
+  const t = target ?? await resolveHost();
+  const url = 'http://' + t.host + ':' + t.port + p;
+  if (auth && pending) throw new Error('Finish pairing on the phone before using device tools.');
+  if (auth && setupKey) phoneCode(setupKey, t.status.phoneProof);
+  if (auth && !setupKey && cachedHost && cachedHost !== t.host) throw new Error('Phone address changed. Pair again.');
+  if (auth && !cachedToken) await renew(t);
+  const send = () => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeout),
+    headers: { ...init.headers, ...(auth ? { Authorization: 'Bearer ' + cachedToken } : {}) } });
+  const sentToken = cachedToken;
+  let res = await send();
+  if (auth && res.status === 401 && setupKey) {
+    await res.body?.cancel();
+    if (sentToken === cachedToken) await renew(t);
+    res = await send();
+  }
+  return res;
+}
+
+async function jsonResponse(res: Response) {
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
   return data;
+}
+
+async function apiGet(p: string, auth = false) {
+  return jsonResponse(await request(p, {}, auth, 10000));
+}
+
+async function apiPost(p: string, body: any, auth = false) {
+  return jsonResponse(await request(p, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  }, auth, 30000));
 }
 
 async function apiGetBytes(p: string, auth = false): Promise<{ bytes: Buffer; contentType: string }> {
-  const { host, port } = await resolveHost();
-  const headers: Record<string, string> = auth ? authHeaders() : {};
-  const res = await fetch(`http://${host}:${port}${p}`, { headers, signal: AbortSignal.timeout(15000) });
+  const res = await request(p, {}, auth, 15000);
   const arr = Buffer.from(await res.arrayBuffer());
   if (!res.ok) {
     let msg = `HTTP ${res.status} for ${p}`;
@@ -101,41 +146,56 @@ function err(e: any) {
   return { content: [{ type: 'text' as const, text: `Error: ${e?.message || String(e)}` }], isError: true };
 }
 
-server.tool('pair', 'Pair with the DroidBridge phone using the 6-digit code shown on the phone. Saves the token locally so you do not need to re-pair every time.', {
-  code: z.string().describe('6-digit pairing code shown on the DroidBridge phone app'),
+server.tool('pair', 'Manual pairing with the current 6-digit phone code. Replaces saved automatic pairing with a single session. Use start_auto_pair for automatic reconnection.', {
+  code: z.string().regex(/^[0-9]{6}$/).describe('6-digit pairing code shown on the DroidBridge phone app'),
   host: z.string().optional().describe('Phone/gateway IP (auto-discovered if omitted)'),
   port: z.number().optional().describe('Port (default 8765)')
 }, async ({ code, host, port }) => {
   try {
-    if (host) cachedHost = host;
+    if (pending || renewing) throw new Error('Pairing already in progress.');
+    const resolvedHost = host || (await resolveHost()).host;
     const p = port || PORT;
-    const { host: resolvedHost } = host ? { host } : await resolveHost();
-    PORT = p;
-    const res = await fetch(`http://${resolvedHost}:${p}/pair/confirm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: code.trim(), clientName: 'opencode-mcp' }),
-      signal: AbortSignal.timeout(10000)
-    });
-    const data: any = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.ok || !data?.token) {
-      throw new Error(data?.error || `Pairing failed (HTTP ${res.status})`);
-    }
-    cachedHost = resolvedHost;
-    cachedToken = data.token;
-    const toSave: SavedConfig = { host: resolvedHost, port: p, token: data.token, deviceName: data.deviceName, pairedAt: new Date().toISOString() };
-    await saveConfig(toSave);
-    return ok({ ok: true, host: resolvedHost, port: p, deviceName: data.deviceName, message: 'Paired. Token saved to ~/.droidbridge-mcp.json for future sessions.' });
+    const deviceName = await pairAt(resolvedHost, p, code.trim(), null);
+    return ok({ ok: true, host: resolvedHost, port: p, deviceName });
   } catch (e: any) { return err(e); }
 });
 
-server.tool('connection_status', 'Show current DroidBridge connection config (host/port/paired).', {}, async () => {
+server.tool('start_auto_pair', 'After the user opens Set up automatic pairing on the phone, display the returned six digits to them. They must approve matching digits on the phone. Keep MCP running and check connection_status.', {}, async () => {
+  if (pending || renewing) return err(new Error('Pairing already in progress.'));
+  if (process.env.DROIDBRIDGE_TOKEN) return err(new Error('Remove DROIDBRIDGE_TOKEN before enabling automatic pairing.'));
+  pending = true;
+  setupError = undefined;
   try {
-    const { host, port } = await resolveHost().catch(() => ({ host: cachedHost || '(unknown)', port: PORT }));
-    let device: any = null;
-    try { device = await apiGet('/status', false); } catch {}
-    return ok({ host, port, paired: !!cachedToken, tokenSaved: !!(await loadSavedConfig()).token, device });
-  } catch (e: any) { return err(e); }
+    const { host, port } = await resolveHost();
+    const challenge = await beginSetup('http://' + host + ':' + port);
+    challenge.waitForApproval().then(async key => {
+      const status = await probeStatus(host, port);
+      phoneCode(key, status?.phoneProof);
+      await saveConfig({host, port, setupKey: protect(key.toString('base64'))});
+      cachedHost = host;
+      PORT = port;
+      cachedToken = null;
+      setupKey = key;
+      lastAttempt = -1;
+      await renew({host, port, status});
+    }).catch(e => { setupError = e.message; }).finally(() => { pending = false; });
+    return ok({ matchCode: challenge.digits, message: 'Approve only matching digits on the phone. Then call connection_status.' });
+  } catch (e) { pending = false; return err(e); }
+});
+
+server.tool('connection_status', 'Verify the phone session and show automatic pairing status.', {}, async () => {
+  const target = await resolveHost().catch(() => null);
+  let paired = false;
+  let error = setupError;
+  if (target && !pending && (cachedToken || setupKey)) {
+    try {
+      const res = await request('/device/info', {}, true, 10000, target);
+      const info = await jsonResponse(res);
+      paired = typeof info.model === 'string';
+    } catch (e: any) { error = e.message; }
+  }
+  return ok({ host: target?.host ?? cachedHost, port: PORT, paired, automatic: !!setupKey, pending,
+    tokenSaved: !!(await loadSavedConfig()).token, device: target?.status ?? null, error });
 });
 
 server.tool('list_devices', 'Discover DroidBridge companion devices reachable over the phone hotspot network.', {}, async () => {
@@ -146,25 +206,22 @@ server.tool('list_devices', 'Discover DroidBridge companion devices reachable ov
   } catch (e: any) { return err(e); }
 });
 
-server.tool('get_device_info', 'Get detailed info about the connected Android device (requires DROIDBRIDGE_TOKEN).', {}, async () => {
+server.tool('get_device_info', 'Get detailed info about the connected Android device (requires pairing).', {}, async () => {
   try { return ok(await apiGet('/device/info', true)); } catch (e: any) { return err(e); }
 });
 
 server.tool('upload_apk', 'Upload an APK file to the connected Android device. Requires pairing token.', { apkPath: z.string().describe('Absolute path to APK on this machine') }, async ({ apkPath }) => {
   try {
-    const { host, port } = await resolveHost();
-    if (!cachedToken) throw new Error('Not paired. Call the "pair" tool with the 6-digit code shown on the phone.');
     const abs = path.resolve(apkPath);
     const data = await fs.readFile(abs);
     const name = path.basename(abs);
     const { createHash } = await import('node:crypto');
     const sha256 = createHash('sha256').update(data).digest('hex');
-    const res = await fetch(`http://${host}:${port}/apk/upload?name=${encodeURIComponent(name)}&sha256=${sha256}`, {
+    const res = await request(`/apk/upload?name=${encodeURIComponent(name)}&sha256=${sha256}`, {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${cachedToken}`, 'Content-Type': 'application/vnd.android.package-archive', 'X-Filename': name, 'X-Sha256': sha256 },
-      body: data,
-      signal: AbortSignal.timeout(10 * 60 * 1000)
-    });
+      headers: { 'Content-Type': 'application/vnd.android.package-archive', 'X-Filename': name, 'X-Sha256': sha256 },
+      body: data
+    }, true, 10 * 60 * 1000);
     const out = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error((out as any).error || `HTTP ${res.status}`);
     return ok(out);

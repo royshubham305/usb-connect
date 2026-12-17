@@ -15,6 +15,7 @@ import com.droidbridge.companion.MainActivity
 import com.droidbridge.companion.R
 import com.droidbridge.companion.install.ApkInstaller
 import com.droidbridge.companion.pairing.PairingManager
+import com.droidbridge.companion.pairing.newSecret
 import com.droidbridge.companion.server.BridgeServer
 import com.droidbridge.companion.server.DeviceInfoProvider
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,15 +28,11 @@ class BridgeForegroundService : Service() {
         const val NOTIF_ID = 1001
         const val ACTION_START = "com.droidbridge.action.START"
         const val ACTION_STOP = "com.droidbridge.action.STOP"
-        const val ACTION_REGENERATE_CODE = "com.droidbridge.action.REGENERATE_CODE"
         const val EXTRA_PORT = "port"
         const val DEFAULT_PORT = 8765
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running
-
-        private val _pairingCode = MutableStateFlow("------")
-        val pairingCode: StateFlow<String> = _pairingCode
 
         private val _addressText = MutableStateFlow("Address: -")
         val addressText: StateFlow<String> = _addressText
@@ -46,7 +43,39 @@ class BridgeForegroundService : Service() {
         private val _lastPairedClient = MutableStateFlow<String?>(null)
         val lastPairedClient: StateFlow<String?> = _lastPairedClient
 
-        val pairingManager = PairingManager()
+        lateinit var pairingManager: PairingManager
+            private set
+
+        private fun prefs(context: Context) = context.getSharedPreferences("pairing", MODE_PRIVATE)
+
+        @Synchronized
+        fun setupKey(context: Context): String {
+            val store = prefs(context)
+            return store.getString("secret", null) ?: newSecret().also {
+                check(store.edit().putString("secret", it).commit())
+            }
+        }
+
+        @Synchronized
+        fun resetPairing(context: Context): Boolean {
+            val secret = newSecret()
+            val save = { prefs(context).edit().clear().putString("secret", secret).commit() }
+            val ok = if (::pairingManager.isInitialized) pairingManager.reset(secret, save) else save()
+            if (ok) {
+                server?.files?.clear(reset = true)
+                _lastPairedClient.value = null
+            }
+            return ok
+        }
+
+        private fun initPairing(context: Context) {
+            if (::pairingManager.isInitialized) return
+            val store = prefs(context)
+            pairingManager = PairingManager(setupKey(context), store.getLong("used", -1L)) {
+                store.edit().putLong("used", it).commit()
+            }
+        }
+
         var server: BridgeServer? = null
             private set
 
@@ -76,12 +105,6 @@ class BridgeForegroundService : Service() {
             context.startService(intent)
         }
 
-        fun regenerateCode(context: Context) {
-            val intent = Intent(context, BridgeForegroundService::class.java).apply {
-                action = ACTION_REGENERATE_CODE
-            }
-            context.startService(intent)
-        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -91,7 +114,7 @@ class BridgeForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        _pairingCode.value = pairingManager.getCode()
+        initPairing(applicationContext)
         installReceiver = ApkInstaller.registerResultReceiver(this) { sessionId, status, message ->
             val statusStr = ApkInstaller.statusToString(status)
             val text = "Install result: $statusStr${if (!message.isNullOrBlank()) " ($message)" else ""} [session $sessionId]"
@@ -112,12 +135,6 @@ class BridgeForegroundService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
-            }
-            ACTION_REGENERATE_CODE -> {
-                _pairingCode.value = pairingManager.regenerateCode()
-                appendLog("Pairing code regenerated")
-                if (_running.value) updateNotification()
-                return START_STICKY
             }
             else -> {
                 val port = intent?.getIntExtra(EXTRA_PORT, DEFAULT_PORT) ?: DEFAULT_PORT
@@ -147,7 +164,6 @@ class BridgeForegroundService : Service() {
             srv.start()
             server = srv
             _running.value = true
-            _pairingCode.value = pairingManager.getCode()
             refreshAddress(port)
             appendLog("Listening for desktop on hotspot network (port $port)")
         } catch (e: Exception) {
@@ -213,7 +229,7 @@ class BridgeForegroundService : Service() {
         val addr = DeviceInfoProvider.bestHotspotAddress() ?: DeviceInfoProvider.listLocalAddresses().firstOrNull() ?: "0.0.0.0"
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.notification_title))
-            .setContentText("http://$addr:$port  |  code: ${pairingManager.getCode()}")
+            .setContentText("http://$addr:$port")
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentIntent(pending)
             .setOngoing(true)

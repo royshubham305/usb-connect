@@ -39,6 +39,33 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Serializable
+private data class ApkListResponse(val items: List<ApkMeta>, val ok: Boolean = true)
+
+@Serializable
+private data class ApkStatusResponse(val apk: ApkMeta, val ok: Boolean = true)
+
+@Serializable
+private data class ScreenStatusResponse(
+    val running: Boolean,
+    val hasFrame: Boolean,
+    val width: Int,
+    val height: Int,
+    val seq: Long,
+    val canRestart: Boolean,
+    val mode: String = "mjpeg",
+    val ok: Boolean = true
+)
+
+@Serializable
+private data class RestartResponse(val ok: Boolean, val status: String, val mode: String)
+
+@Serializable
+private data class TapResponse(val ok: Boolean, val x: Float, val y: Float)
+
+@Serializable
+private data class KeyResponse(val ok: Boolean, val action: String)
+
+@Serializable
 data class StatusResponse(
     val ok: Boolean,
     val name: String,
@@ -47,6 +74,7 @@ data class StatusResponse(
     val sdkInt: Int,
     val serverVersion: String,
     val port: Int,
+    val phoneProof: String,
     val pairingRequired: Boolean = true
 )
 
@@ -113,6 +141,7 @@ class BridgeServer(
     private var engine: ApplicationEngine? = null
     private val running = AtomicBoolean(false)
     val logs = CopyOnWriteArrayList<String>()
+    internal val files = FileTransfers(context)
     val apkStore = ApkStore(context)
 
     fun isRunning(): Boolean = running.get()
@@ -129,6 +158,8 @@ class BridgeServer(
     }
 
     fun stop() {
+        files.clear(reset = true)
+        pairing.setup.close()
         try {
             engine?.stop(1000, 2000)
         } catch (_: Exception) {
@@ -201,7 +232,6 @@ class BridgeServer(
         }
         routing {
             get("/status") {
-                log("GET /status from ${call.request.local.remoteHost}")
                 call.respond(
                     StatusResponse(
                         ok = true,
@@ -211,9 +241,29 @@ class BridgeServer(
                         sdkInt = Build.VERSION.SDK_INT,
                         serverVersion = BuildConfig.VERSION_NAME,
                         port = port,
+                        phoneProof = pairing.phoneProof(),
                         pairingRequired = true
                     )
                 )
+            }
+
+            post("/pair/setup/start") {
+                val encoded = call.receiveText()
+                val challenge = runCatching { pairing.setup.start(encoded) }.getOrNull()
+                if (challenge == null) {
+                    call.respond(HttpStatusCode.Conflict, ErrorResponse(error = "Open Set up automatic pairing on the phone and try again."))
+                } else {
+                    call.respond(mapOf("id" to challenge.id, "encrypted" to challenge.encrypted))
+                }
+            }
+
+            post("/pair/setup/result") {
+                val encrypted = pairing.setup.result(call.receiveText())
+                if (encrypted == null) {
+                    call.respond(HttpStatusCode.Gone, ErrorResponse(error = "Setup cancelled or expired. Start again on the phone."))
+                } else {
+                    call.respond(mapOf("encrypted" to encrypted))
+                }
             }
 
             post("/pair/confirm") {
@@ -226,7 +276,7 @@ class BridgeServer(
                     log("Pairing FAILED from ${call.request.local.remoteHost}")
                     call.respond(
                         HttpStatusCode.Unauthorized,
-                        PairConfirmResponse(ok = false, error = "Invalid or expired pairing code")
+                        PairConfirmResponse(ok = false, error = "Invalid, expired or already used code. Try the next code.")
                     )
                 } else {
                     log("Paired client '${session.clientName}' (${call.request.local.remoteHost})")
@@ -249,8 +299,44 @@ class BridgeServer(
                     call.respond(HttpStatusCode.Unauthorized, ErrorResponse(error = "Unauthorized: pair first"))
                     return@get
                 }
-                log("GET /device/info (${session.clientName})")
                 call.respond(DeviceInfoProvider.collect(this@BridgeServer.context, BuildConfig.VERSION_NAME))
+            }
+
+            get("/files") {
+                val session = requireAuth(call) ?: return@get
+                call.respond(files.list(session.token))
+            }
+
+            get("/files/progress") {
+                val session = requireAuth(call) ?: return@get
+                val meter = files.progress?.takeIf { it.token == session.token && it.id == call.request.queryParameters["id"] }
+                call.respond(mapOf("bytes" to (meter?.bytes ?: 0L)))
+            }
+
+            post("/files/upload") {
+                val session = requireAuth(call) ?: return@post
+                val name = call.request.queryParameters["name"].orEmpty()
+                val bytes = call.request.header("Content-Length")?.toLongOrNull()
+                    ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Missing file length"))
+                val result = files.receive(session.token, call.request.queryParameters["id"].orEmpty(), name, bytes, call.receiveChannel())
+                log("File received: " + result.name)
+                call.respond(result)
+            }
+
+            get("/files/download") {
+                val session = requireAuth(call) ?: return@get
+                val id = call.request.queryParameters["id"].orEmpty()
+                files.source(session.token, id)
+                    ?: return@get call.respond(HttpStatusCode.NotFound, ErrorResponse(error = "File no longer shared"))
+                call.response.headers.append("Cache-Control", "no-store")
+                call.respondOutputStream(ContentType.Application.OctetStream) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { files.send(session.token, id, this@respondOutputStream) }
+                }
+            }
+
+            post("/files/received") {
+                val session = requireAuth(call) ?: return@post
+                call.respond(mapOf("ok" to files.acknowledge(session.token, call.request.queryParameters["id"].orEmpty())))
             }
 
             post("/apk/upload") {
@@ -261,17 +347,24 @@ class BridgeServer(
                 val expectedSha = (call.request.queryParameters["sha256"] ?: call.request.header("X-Sha256"))
                     ?.trim()?.lowercase()
                 val (meta, file) = apkStore.create(name)
-                val out = file.outputStream()
-                try {
-                    call.receiveChannel().copyTo(out)
-                } finally {
-                    try { out.flush() } catch (_: Exception) {}
-                    try { out.close() } catch (_: Exception) {}
+                val meter = files.startApk(name, call.request.header("Content-Length")?.toLongOrNull(),
+                    session.token, call.request.queryParameters["job"].orEmpty())
+                val actualSha = try {
+                    val channel = call.receiveChannel()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        file.outputStream().buffered(65536).use { channel.copyTo(meter.count(it)) }
+                        check(meter.size == null || meter.bytes == meter.size) { "Incomplete APK" }
+                        ApkStore.sha256Hex(file)
+                    }
+                } catch (e: Throwable) {
+                    meter.finish(false)
+                    file.delete()
+                    throw e
                 }
-                val actualSha = ApkStore.sha256Hex(file)
                 val size = file.length()
                 if (expectedSha != null && expectedSha.isNotBlank() && expectedSha != actualSha) {
                     try { file.delete() } catch (_: Exception) {}
+                    meter.finish(false)
                     log("APK upload SHA mismatch from ${session.clientName} ($name)")
                     call.respond(
                         HttpStatusCode.BadRequest,
@@ -281,6 +374,7 @@ class BridgeServer(
                 }
                 val saved = meta.copy(sha256 = actualSha, size = size)
                 apkStore.commit(saved)
+                meter.finish(true)
                 log("APK received: ${saved.name} (${saved.size} bytes) from ${session.clientName}")
                 call.respond(
                     UploadResponse(
@@ -296,7 +390,7 @@ class BridgeServer(
             get("/apk/list") {
                 val session = requireAuth(call) ?: return@get
                 log("GET /apk/list (${session.clientName})")
-                call.respond(mapOf("ok" to true, "items" to apkStore.list()))
+                call.respond(ApkListResponse(apkStore.list()))
             }
 
             post("/apk/install") {
@@ -359,7 +453,7 @@ class BridgeServer(
                     return@get
                 }
                 log("GET /apk/status $apkId (${session.clientName}) -> ${meta.lastInstallStatus}")
-                call.respond(mapOf("ok" to true, "apk" to meta))
+                call.respond(ApkStatusResponse(meta))
             }
 
             get("/screen") {
@@ -383,15 +477,13 @@ class BridgeServer(
                 val session = requireAuth(call) ?: return@get
                 val (seq, _) = ScreenCapture.getFrameWithSeq()
                 call.respond(
-                    mapOf(
-                        "ok" to true,
-                        "running" to ScreenCapture.isRunning(),
-                        "hasFrame" to (ScreenCapture.getLatestFrame() != null),
-                        "width" to ScreenCapture.width,
-                        "height" to ScreenCapture.height,
-                        "seq" to seq,
-                        "mode" to "mjpeg",
-                        "canRestart" to com.droidbridge.companion.screen.ScreenCaptureService.hasConsent()
+                    ScreenStatusResponse(
+                        running = ScreenCapture.isRunning(),
+                        hasFrame = ScreenCapture.getLatestFrame() != null,
+                        width = ScreenCapture.width,
+                        height = ScreenCapture.height,
+                        seq = seq,
+                        canRestart = com.droidbridge.companion.screen.ScreenCaptureService.hasConsent()
                     )
                 )
             }
@@ -405,7 +497,7 @@ class BridgeServer(
                     return@post
                 }
                 log("Screen capture restart requested (${session.clientName})")
-                call.respond(mapOf("ok" to true, "status" to "restarting", "mode" to "mjpeg"))
+                call.respond(RestartResponse(true, "restarting", "mjpeg"))
             }
 
             // Continuous MJPEG stream for smoother live view (Phase 3).
@@ -423,7 +515,7 @@ class BridgeServer(
                     var lastSeq = -1L
                     try {
                         while (true) {
-                            if (!ScreenCapture.isRunning()) break
+                            if (!ScreenCapture.isRunning() || pairing.validate(session.token) == null) break
                             val (seq, frame) = ScreenCapture.getFrameWithSeq()
                             if (frame != null && seq != lastSeq) {
                                 lastSeq = seq
@@ -461,7 +553,7 @@ class BridgeServer(
                     ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Provide nx,ny (0..1) or x,y coordinates. Start screen share for normalized coords."))
                 val ok = svc.tap(point.first, point.second)
                 log("Tap (${point.first.toInt()},${point.second.toInt()}) by ${session.clientName} ok=$ok")
-                call.respond(mapOf("ok" to ok, "x" to point.first, "y" to point.second))
+                call.respond(TapResponse(ok, point.first, point.second))
             }
 
             post("/input/swipe") {
@@ -487,7 +579,7 @@ class BridgeServer(
                 val ok = svc.globalActionByName(body.action)
                 log("Key ${body.action} by ${session.clientName} ok=$ok")
                 if (!ok) return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Unsupported or failed action: ${body.action}"))
-                call.respond(mapOf("ok" to true, "action" to body.action))
+                call.respond(KeyResponse(true, body.action))
             }
 
             post("/input/text") {

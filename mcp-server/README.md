@@ -2,7 +2,17 @@
 
 Local MCP server (stdio) that exposes DroidBridge tools over the phone-hotspot connection.
 
-## Tools (Phase 1/2 surface)
+## Automatic pairing
+
+1. Start the MCP server and open **Set up automatic pairing** on the Android companion.
+2. Call `start_auto_pair`. Compare the six digits with the phone. Tap **Approve** only if they match. Keep the same MCP server running during setup.
+3. Call `connection_status` to verify the session. Wait for `pending` to clear. Both `automatic` and `paired` should be true.
+
+MCP and the desktop need separate approvals. They share a rotating code on the phone. If another client just used it, retry after 30 seconds. Authenticated tools verify the phone proof and renew expired sessions on demand. Manual `pair` replaces the saved automatic setup.
+
+Keep `~/.droidbridge-mcp.json` private. It contains a session token and, after approval, the setup key. The setup key uses Windows current-user protection on Windows. Other systems store it in a user-only file. Use a trusted hotspot because session traffic runs over HTTP.
+
+## Tools
 
 - `list_devices` - discover the companion on the hotspot network (no auth).
 - `get_device_info` - authenticated device details.
@@ -24,7 +34,6 @@ npm run build
 ```bash
 set DROIDBRIDGE_HOST=192.168.43.1
 set DROIDBRIDGE_PORT=8765
-set DROIDBRIDGE_TOKEN=<token from desktop app pairing>
 node dist/index.js
 ```
 
@@ -41,8 +50,7 @@ Add a stdio MCP server pointing at the built entry. Example (adjust the absolute
       "command": "node",
       "args": ["D:/usb connect/mcp-server/dist/index.js"],
       "env": {
-        "DROIDBRIDGE_PORT": "8765",
-        "DROIDBRIDGE_TOKEN": "<pairing-token>"
+        "DROIDBRIDGE_PORT": "8765"
       }
     }
   }
@@ -51,4 +59,4 @@ Add a stdio MCP server pointing at the built entry. Example (adjust the absolute
 
 - Keep the laptop connected to the phone's hotspot.
 - `DROIDBRIDGE_HOST` is optional (auto-discovery). Set it if you want a fixed address.
-- `DROIDBRIDGE_TOKEN` is the token issued by the companion after pairing (shown/managed by the desktop app; see Phase 1 pairing flow).
+- Leave DROIDBRIDGE_TOKEN unset for automatic pairing. An explicit token overrides the saved setup.

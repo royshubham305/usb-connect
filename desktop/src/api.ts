@@ -52,7 +52,8 @@ export async function uploadApk(args: {
     host: args.host,
     port: String(args.port ?? 8765),
     token: args.token,
-    name: args.file.name
+    name: args.file.name,
+    job: crypto.randomUUID()
   });
 
   // Use XHR for upload progress.
@@ -60,13 +61,24 @@ export async function uploadApk(args: {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/apk/upload?${params.toString()}`);
     xhr.responseType = 'text';
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable && args.onProgress) {
-        args.onProgress(Math.round((e.loaded / e.total) * 100));
-      }
-    };
+    let live = true;
+    let timer: number;
+    async function sample() {
+      try {
+        const query = new URLSearchParams({ host:args.host, port:String(args.port ?? 8765), job:params.get('job')! });
+        const res = await fetch('/api/files/progress?' + query, {
+          method:'POST', headers: { 'X-DroidBridge':'files', Authorization:'Bearer ' + args.token }
+        });
+        const {bytes} = await res.json();
+        if (live && Number.isFinite(bytes)) args.onProgress?.(Math.min(99, Math.floor(bytes * 100 / Math.max(1,args.file.size))));
+      } catch { /* Progress is optional on earlier companions. */ }
+      if (live) timer = window.setTimeout(sample, 250);
+    }
+    xhr.onloadend = () => { live = false; window.clearTimeout(timer); };
+    timer = window.setTimeout(sample, 250);
     xhr.onerror = () => reject(new Error('Upload failed (network error)'));
     xhr.onload = () => {
+      live = false;
       try {
         const data = JSON.parse(xhr.responseText || '{}');
         if (xhr.status >= 200 && xhr.status < 300) resolve(data as ApkUploadResult);

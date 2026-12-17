@@ -44,7 +44,7 @@ fs.writeFileSync(embeddedPath, 'module.exports = ' + JSON.stringify(assets) + ';
 console.log('wrote', embeddedPath);
 
 fs.mkdirSync(outDir, { recursive: true });
-const outfile = path.join(outDir, 'DroidBridge.exe');
+const outfile = path.join(outDir, process.argv.includes('--versioned') ? 'DroidBridge-0.2.1.exe' : 'DroidBridge.exe');
 console.log('building exe...');
-execSync(`bun build --compile "${path.join(serverDir, 'index.js')}" --outfile "${outfile}" --windows-hide-console`, { stdio: 'inherit', cwd: root });
+execSync(`bun build --compile "${path.join(serverDir, 'index.js')}" --outfile "${outfile}" --windows-hide-console --windows-icon installer/bridge.ico --windows-title DroidBridge --windows-version 0.2.1.0`, { stdio: 'inherit', cwd: root });
 console.log('done:', outfile);

@@ -7,6 +7,7 @@ export interface StatusResponse {
   serverVersion: string;
   port: number;
   pairingRequired?: boolean;
+  phoneProof?: string;
 }
 
 export interface DiscoveryResult {
