@@ -9,7 +9,15 @@ import {
 } from 'node:crypto';
 import {
   DebugChannelClient,
+  SLOW_NETWORK_MS,
   SequenceGuard,
+  cleanPackageParams,
+  cleanPerfSummaryParams,
+  filterNetworkFailures,
+  isNetworkFailure,
+  isNetworkSlow,
+  networkFailureScanWindow,
+  networkFailuresListParams,
   buildTranscript,
   decryptFrame,
   decryptRaw,
@@ -402,5 +410,161 @@ test('mock phone error reply passes through, malformed replies rejected', async 
   await assert.rejects(phone.client.listEvents(phone.target, { limit: 0 }), /limit/);
   await assert.rejects(phone.client.listEvents(phone.target, { afterSequence: -1 }), /afterSequence/);
   await assert.rejects(phone.client.getEvent(phone.target, ''), /eventId/);
+  assert.equal(phone.requests.length, before, 'invalid params must not reach the phone');
+});
+
+const networkRecord = (id, receiveSequence, payload) => ({
+  receiveSequence,
+  event: {
+    protocol: 'droidbridge-debug',
+    version: 1,
+    event_id: id,
+    session_id: 'session-a',
+    build_id: 'build-a',
+    package: 'com.example.app',
+    timestamp: 1766000000000,
+    sequence: receiveSequence,
+    type: 'NETWORK',
+    severity: 'info',
+    recovered: false,
+    payload,
+  },
+});
+
+test('stage 6 param shaping is exact', () => {
+  assert.deepEqual(cleanPackageParams(), {});
+  assert.deepEqual(cleanPackageParams('com.example.app'), { packageName: 'com.example.app' });
+  assert.throws(() => cleanPackageParams(''), /packageName/);
+  assert.deepEqual(cleanPerfSummaryParams(), {});
+  assert.deepEqual(
+    cleanPerfSummaryParams({ packageName: 'com.example.app', count: 30 }),
+    { packageName: 'com.example.app', count: 30 },
+  );
+  assert.throws(() => cleanPerfSummaryParams({ count: 0 }), /count/);
+  assert.equal(networkFailureScanWindow(1), 200);
+  assert.equal(networkFailureScanWindow(20), 500);
+  assert.equal(networkFailureScanWindow(100), 1000);
+  assert.deepEqual(
+    networkFailuresListParams({ packageName: 'com.example.app', limit: 20 }, 900),
+    { afterSequence: 400, limit: 100, packageName: 'com.example.app', type: 'NETWORK' },
+  );
+  assert.deepEqual(
+    networkFailuresListParams({}, null),
+    { afterSequence: 0, limit: 100, type: 'NETWORK' },
+  );
+  assert.deepEqual(
+    networkFailuresListParams({ limit: 5 }, 120),
+    { afterSequence: 0, limit: 100, type: 'NETWORK' },
+  );
+});
+
+test('network failure and slow filter rules', () => {
+  const ok = networkRecord('n1', 1, { method: 'GET', host: 'a.example.com', path: '/', statusCode: 200, durationMs: 120 });
+  const serverError = networkRecord('n2', 2, { method: 'GET', host: 'a.example.com', path: '/x', statusCode: 503, durationMs: 300 });
+  const noResponse = networkRecord('n3', 3, { method: 'GET', host: 'bad.example.com', path: '/', status: 0, durationMs: 900 });
+  const failed = networkRecord('n4', 4, { method: 'POST', host: 'a.example.com', path: '/save', durationMs: 50, failureType: 'Timeout' });
+  const slow = networkRecord('n5', 5, { method: 'GET', host: 'a.example.com', path: '/slow', statusCode: 200, durationMs: SLOW_NETWORK_MS });
+  const almostSlow = networkRecord('n6', 6, { method: 'GET', host: 'a.example.com', path: '/ok', statusCode: 200, durationMs: SLOW_NETWORK_MS - 1 });
+  assert.equal(isNetworkFailure(ok), false);
+  assert.equal(isNetworkFailure(serverError), true);
+  assert.equal(isNetworkFailure(noResponse), true, 'status alias 0');
+  assert.equal(isNetworkFailure(failed), true, 'failure type without status');
+  assert.equal(isNetworkFailure(slow), false);
+  assert.equal(isNetworkSlow(slow), true, 'exactly at threshold counts');
+  assert.equal(isNetworkSlow(almostSlow), false);
+  const filtered = filterNetworkFailures([ok, serverError, noResponse, failed, slow, almostSlow], 3);
+  assert.deepEqual(filtered.map(r => r.event.event_id), ['n5', 'n4', 'n3'], 'newest first, capped');
+  assert.throws(() => filterNetworkFailures([], 0), /limit/);
+});
+
+// Simulation only, same mock phone approach as above.
+test('mock phone stage 6 freeze, perf summary, network failures, status counts', async t => {
+  const networkEvents = [
+    networkRecord('n1', 810, { method: 'GET', host: 'a.example.com', path: '/', statusCode: 200, durationMs: 100 }),
+    networkRecord('n2', 850, { method: 'GET', host: 'a.example.com', path: '/x', statusCode: 500, durationMs: 200 }),
+    networkRecord('n3', 880, { method: 'GET', host: 'a.example.com', path: '/slow', statusCode: 200, durationMs: 4200 }),
+    networkRecord('n4', 899, { method: 'GET', host: 'bad.example.com', path: '/', statusCode: 0, durationMs: 700, failureType: 'UnknownHost' }),
+  ];
+  const phone = await makeMockPhone(t, request => {
+    if (request.operation === 'get_status') {
+      return {
+        companionVersion: 'mock',
+        debugProtocolVersion: '1',
+        sessionExpiresAt: Date.now() + 3600000,
+        storedEventCount: 900,
+        crashCount: 1,
+        freezeCount: 2,
+        networkFailureCount: 4,
+        newestReceiveSequence: 900,
+      };
+    }
+    if (request.operation === 'get_latest_freeze') {
+      return {
+        event: request.params.packageName === 'com.example.none'
+          ? null
+          : sampleRecord('freeze-1', 870, 'FREEZE'),
+      };
+    }
+    if (request.operation === 'get_perf_summary') {
+      return {
+        packageName: request.params.packageName || 'com.example.app',
+        sampleCount: request.params.count || 10,
+        latestSample: sampleRecord('perf-1', 900, 'PERF_SAMPLE'),
+        heapUsed: { minBytes: 100, maxBytes: 300, averageBytes: 200 },
+        cpu: { min: 1, max: 9, average: 5 },
+      };
+    }
+    if (request.operation === 'list_events') {
+      assert.equal(request.params.type, 'NETWORK');
+      const after = request.params.afterSequence || 0;
+      const page = networkEvents.filter(r => r.receiveSequence > after).slice(0, 2);
+      const nextCursor = page.length ? page[page.length - 1].receiveSequence : null;
+      return {
+        events: page,
+        nextCursor,
+        hasMore: networkEvents.some(r => r.receiveSequence > (nextCursor || 0)),
+      };
+    }
+    throw new Error('Unexpected operation ' + request.operation);
+  });
+
+  const status = await phone.client.getStatus(phone.target);
+  assert.equal(status.freezeCount, 2);
+  assert.equal(status.networkFailureCount, 4);
+
+  const freeze = await phone.client.getLatestFreeze(phone.target, 'com.example.app');
+  assert.equal(freeze.event.event.event_id, 'freeze-1');
+  const none = await phone.client.getLatestFreeze(phone.target, 'com.example.none');
+  assert.equal(none.event, null);
+
+  const summary = await phone.client.getPerfSummary(phone.target, { packageName: 'com.example.app', count: 30 });
+  assert.equal(summary.sampleCount, 30);
+  assert.equal(summary.latestSample.event.event_id, 'perf-1');
+
+  const failures = await phone.client.listNetworkFailures(phone.target, { packageName: 'com.example.app', limit: 2 });
+  assert.equal(failures.operation, 'list_network_failures');
+  assert.equal(failures.slowThresholdMs, 3000);
+  assert.equal(failures.scannedNetworkEventCount, 4);
+  assert.deepEqual(failures.events.map(r => r.event.event_id), ['n4', 'n3'], 'failure plus slow, newest first');
+
+  assert.deepEqual(
+    phone.requests.map(r => [r.operation, r.params]),
+    [
+      ['get_status', {}],
+      ['get_latest_freeze', { packageName: 'com.example.app' }],
+      ['get_latest_freeze', { packageName: 'com.example.none' }],
+      ['get_perf_summary', { packageName: 'com.example.app', count: 30 }],
+      ['get_status', {}],
+      // Window for limit 2 is 200 events back from newest 900.
+      ['list_events', { afterSequence: 700, limit: 100, packageName: 'com.example.app', type: 'NETWORK' }],
+      ['list_events', { afterSequence: 850, limit: 100, packageName: 'com.example.app', type: 'NETWORK' }],
+    ],
+  );
+  assert.equal(phone.handshakes(), 1, 'session should be reused across operations');
+
+  const before = phone.requests.length;
+  await assert.rejects(phone.client.listNetworkFailures(phone.target, { limit: 0 }), /limit/);
+  await assert.rejects(phone.client.getPerfSummary(phone.target, { count: 0 }), /count/);
+  await assert.rejects(phone.client.getLatestFreeze(phone.target, ''), /packageName/);
   assert.equal(phone.requests.length, before, 'invalid params must not reach the phone');
 });

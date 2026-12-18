@@ -8,19 +8,27 @@ import {
 } from './debugChannel';
 import {
   EMPTY_FILTERS,
+  channelPerfSummary,
+  chartPoints,
   countNewEvents,
   detailFields,
   eventJsonText,
   eventSummary,
   eventsJsonText,
   filterEvents,
+  formatBytes,
+  formatDurationMs,
   formatEventTime,
+  formatPercent,
+  isNetworkFailure,
   mergeEvents,
   packagesOf,
+  perfSummaryFromEvents,
   recordKey,
   severitiesOf,
   stackTraceText,
   typesOf,
+  type ChannelPerfSummary,
   type DebugFilters
 } from './debugWorkspace';
 import { storedDebugKey } from './pairing';
@@ -60,6 +68,55 @@ function downloadText(name: string, text: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const CHART_WIDTH = 320;
+const CHART_HEIGHT = 96;
+
+function PerfChart(props: {
+  title: string;
+  values: number[];
+  format: (value: number | null) => string;
+}) {
+  const { title, values, format } = props;
+  const points = chartPoints(values, CHART_WIDTH, CHART_HEIGHT, 6);
+  const last = points.length ? points[points.length - 1] : null;
+  return (
+    <div className="perf-chart">
+      <div className="perf-chart-head">
+        <span>{title}</span>
+        <b>{values.length ? format(values[values.length - 1]) : 'No samples'}</b>
+      </div>
+      {points.length > 0 ? (
+        <svg
+          viewBox={'0 0 ' + CHART_WIDTH + ' ' + CHART_HEIGHT}
+          role="img"
+          aria-label={title + ' over ' + values.length + ' loaded samples'}
+          preserveAspectRatio="none"
+        >
+          {points.length > 1 && (
+            <polyline
+              points={points.map(point => point.x + ',' + point.y).join(' ')}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+          {last && <circle cx={last.x} cy={last.y} r="3.5" fill="currentColor" />}
+        </svg>
+      ) : (
+        <p className="muted small">No loaded samples to chart yet.</p>
+      )}
+      {values.length > 0 && (
+        <div className="perf-chart-scale muted small">
+          <span>Low {format(Math.min(...values))}</span>
+          <span>{values.length} loaded sample{values.length === 1 ? '' : 's'}</span>
+          <span>High {format(Math.max(...values))}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DebugPage(props: {
   host: string;
   port: number;
@@ -86,6 +143,11 @@ export function DebugPage(props: {
   const [pendingNew, setPendingNew] = useState(0);
   const [olderExhausted, setOlderExhausted] = useState(false);
   const [copyNote, setCopyNote] = useState('');
+  const [channelPerf, setChannelPerf] = useState<ChannelPerfSummary | null>(null);
+  const [channelFreeze, setChannelFreeze] = useState<DebugEventRecord | null>(null);
+  // Stage 6 operations an older phone refused. Remembered so polling does
+  // not churn sessions against an alpha 3 phone. Manual refresh retries.
+  const unsupportedRef = useRef<Set<string>>(new Set());
   const clientRef = useRef<{ identity: string; key: CryptoKey; client: DebugChannelClient } | null>(null);
   const busyRef = useRef(false);
   const eventsRef = useRef<DebugEventRecord[]>([]);
@@ -143,7 +205,7 @@ export function DebugPage(props: {
     return mergeEvents([], result.events);
   }
 
-  async function refresh(manual: boolean) {
+  async function refresh(manual: boolean, retryStage6: boolean = manual) {
     if (busyRef.current || !token) return;
     busyRef.current = true;
     if (manual) { setBusy(true); setError(null); }
@@ -195,6 +257,28 @@ export function DebugPage(props: {
               }
             });
           }
+        }
+      }
+      // Stage 6 channel reads, best effort. An older phone refuses these
+      // operations, then the section derives everything from loaded events.
+      if (retryStage6) unsupportedRef.current.clear();
+      const stage6Package = filtersRef.current.packageName || undefined;
+      if (!unsupportedRef.current.has('get_perf_summary')) {
+        try {
+          const summary = await client.getPerfSummary({ packageName: stage6Package, count: 60 });
+          setChannelPerf(channelPerfSummary(summary));
+        } catch {
+          unsupportedRef.current.add('get_perf_summary');
+          setChannelPerf(null);
+        }
+      }
+      if (!unsupportedRef.current.has('get_latest_freeze')) {
+        try {
+          const freeze = await client.getLatestFreeze(stage6Package);
+          setChannelFreeze(freeze.event);
+        } catch {
+          unsupportedRef.current.add('get_latest_freeze');
+          setChannelFreeze(null);
         }
       }
       setStatus(nextStatus);
@@ -258,7 +342,7 @@ export function DebugPage(props: {
   const firstFilterRef = useRef(true);
   useEffect(() => {
     if (firstFilterRef.current) { firstFilterRef.current = false; return; }
-    if (status) void refresh(true);
+    if (status) void refresh(true, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [channelFilter]);
 
@@ -283,6 +367,43 @@ export function DebugPage(props: {
     : events.find(record => recordKey(record) === selectedKey) || null;
   const expiryMs = status ? parseExpiresAt(status.sessionExpiresAt) : null;
   const channelFiltered = !!(filters.packageName || filters.type);
+  const perf = useMemo(
+    () => perfSummaryFromEvents(events, filters.packageName),
+    [events, filters.packageName]
+  );
+  const usableChannelPerf = channelPerf &&
+    (!filters.packageName || !channelPerf.packageName || channelPerf.packageName === filters.packageName)
+    ? channelPerf
+    : null;
+  const usableChannelFreeze = channelFreeze &&
+    (!filters.packageName || channelFreeze.event.package === filters.packageName)
+    ? channelFreeze
+    : null;
+  const channelSampleNewer = !!(usableChannelPerf?.latestSample &&
+    (!perf.latestSample ||
+      usableChannelPerf.latestSample.receiveSequence > perf.latestSample.receiveSequence));
+  const latestPerf = channelSampleNewer ? usableChannelPerf?.latest : (perf.latest ?? usableChannelPerf?.latest ?? null);
+  const latestPerfTime = channelSampleNewer
+    ? usableChannelPerf?.latestSample?.event.timestamp
+    : (perf.latestSample?.event.timestamp ?? usableChannelPerf?.latestSample?.event.timestamp);
+  const heapStats = usableChannelPerf && usableChannelPerf.heapUsed.average !== null
+    ? usableChannelPerf.heapUsed
+    : perf.heapUsed;
+  const cpuStats = usableChannelPerf && usableChannelPerf.cpu.average !== null
+    ? usableChannelPerf.cpu
+    : perf.cpu;
+  const latestFreeze = usableChannelFreeze &&
+    (!perf.latestFreeze || usableChannelFreeze.receiveSequence > perf.latestFreeze.receiveSequence)
+    ? usableChannelFreeze
+    : perf.latestFreeze;
+  const freezeCount = status?.freezeCount ?? perf.freezeCount;
+  const networkFailureCount = status?.networkFailureCount ?? perf.networkFailureCount;
+  const hasPerformance = perf.sampleCount > 0 || !!usableChannelPerf?.latest ||
+    !!latestFreeze || networkFailureCount > 0;
+  const hiddenPerfCount = !filters.showPerfSamples && filters.type !== 'PERF_SAMPLE'
+    ? events.filter(record => record.event.type === 'PERF_SAMPLE' &&
+        (!filters.packageName || record.event.package === filters.packageName)).length
+    : 0;
 
   if (!paired || !token) {
     return (
@@ -353,6 +474,12 @@ export function DebugPage(props: {
           <div><span>Companion</span><b>{status.companionVersion}</b></div>
           <div><span>Stored</span><b>{countText(status.storedEventCount)}</b></div>
           <div><span>Crashes</span><b>{countText(status.crashCount)}</b></div>
+          {status.freezeCount !== null && (
+            <div><span>Freezes</span><b>{countText(status.freezeCount)}</b></div>
+          )}
+          {status.networkFailureCount !== null && (
+            <div><span>Network failures</span><b>{countText(status.networkFailureCount)}</b></div>
+          )}
           <div><span>Approved apps</span><b>{countText(status.approvedAppCount)}</b></div>
           <div><span>Pending apps</span><b>{countText(status.pendingAppCount)}</b></div>
           <div><span>Dropped</span><b>{countText(status.droppedEventCount)}</b></div>
@@ -425,6 +552,14 @@ export function DebugPage(props: {
               />
               Crashes only
             </label>
+            <label className="debug-check">
+              <input
+                type="checkbox"
+                checked={filters.showPerfSamples}
+                onChange={e => setFilters({ ...filters, showPerfSamples: e.target.checked })}
+              />
+              Show perf samples
+            </label>
             <button
               className="secondary"
               onClick={() => downloadText('droidbridge-debug-events.json', eventsJsonText(shown.slice().reverse()))}
@@ -436,7 +571,113 @@ export function DebugPage(props: {
           <p className="muted small">
             Showing {shown.length} of {events.length} loaded events. Search covers loaded
             events only. Load older events to widen it.
+            {hiddenPerfCount > 0 &&
+              ' ' + hiddenPerfCount + ' perf sample' + (hiddenPerfCount === 1 ? ' is' : 's are') +
+              ' hidden. Turn on Show perf samples to list them.'}
           </p>
+
+          {hasPerformance ? (
+            <div className="perf-section">
+              <div className="perf-head">
+                <h3>Performance</h3>
+                <span className="muted small">
+                  {perf.packageName || usableChannelPerf?.packageName || filters.packageName || 'All packages'}
+                  {usableChannelPerf
+                    ? ', phone summary' + (usableChannelPerf.sampleCount
+                        ? ' over the last ' + Math.round(usableChannelPerf.sampleCount) + ' samples'
+                        : '')
+                    : ', from loaded events'}
+                </span>
+              </div>
+              <div className="perf-stats">
+                <div>
+                  <span>Heap used</span>
+                  <b>{formatBytes(latestPerf?.heapUsedBytes ?? null)}</b>
+                  <small>of {formatBytes(latestPerf?.heapMaxBytes ?? null)} max</small>
+                </div>
+                <div>
+                  <span>CPU</span>
+                  <b>{formatPercent(latestPerf?.cpuPercent ?? null)}</b>
+                  <small>average {formatPercent(cpuStats.average)}</small>
+                </div>
+                <div>
+                  <span>Threads</span>
+                  <b>{latestPerf?.threadCount != null ? Math.round(latestPerf.threadCount) : 'Not reported'}</b>
+                  <small>heap average {formatBytes(heapStats.average)}</small>
+                </div>
+                <div>
+                  <span>Last sample</span>
+                  <b>{latestPerfTime !== undefined ? formatEventTime(latestPerfTime) : 'Not reported'}</b>
+                  <small>{perf.sampleCount} loaded sample{perf.sampleCount === 1 ? '' : 's'}</small>
+                </div>
+                <div>
+                  <span>Freezes</span>
+                  <b>{freezeCount}</b>
+                  <small>{status.freezeCount === null ? 'in loaded events' : 'stored on phone'}</small>
+                </div>
+                <div>
+                  <span>Network failures</span>
+                  <b>{networkFailureCount}</b>
+                  <small>{status.networkFailureCount === null ? 'in loaded events' : 'stored on phone'}</small>
+                </div>
+              </div>
+              <div className="perf-charts">
+                <PerfChart title="Heap used" values={perf.heapSeries} format={formatBytes} />
+                <PerfChart title="CPU" values={perf.cpuSeries} format={formatPercent} />
+              </div>
+              <div className="perf-latest">
+                <div>
+                  <span className="muted small">Latest freeze</span>
+                  {latestFreeze ? (
+                    <>
+                      <p>{eventSummary(latestFreeze)}, {formatEventTime(latestFreeze.event.timestamp)}</p>
+                      <button className="secondary" onClick={() => void selectEvent(latestFreeze)}>
+                        View freeze and stack trace
+                      </button>
+                    </>
+                  ) : (
+                    <p className="muted">No freeze in loaded events.</p>
+                  )}
+                </div>
+                <div>
+                  <span className="muted small">Latest network failure</span>
+                  {perf.latestNetworkFailure ? (
+                    <>
+                      <p>
+                        {eventSummary(perf.latestNetworkFailure)},{' '}
+                        {formatEventTime(perf.latestNetworkFailure.event.timestamp)}
+                      </p>
+                      <button
+                        className="secondary"
+                        onClick={() => void selectEvent(perf.latestNetworkFailure as DebugEventRecord)}
+                      >
+                        View network failure
+                      </button>
+                    </>
+                  ) : (
+                    <p className="muted">No network failure in loaded events.</p>
+                  )}
+                </div>
+              </div>
+              {(heapStats.min !== null || cpuStats.min !== null) && (
+                <p className="muted small">
+                  Heap low {formatBytes(heapStats.min)}, high {formatBytes(heapStats.max)}.
+                  CPU low {formatPercent(cpuStats.min)}, high {formatPercent(cpuStats.max)}.
+                  {perf.networkSlowCount > 0 &&
+                    ' ' + perf.networkSlowCount + ' slow network call' +
+                    (perf.networkSlowCount === 1 ? '' : 's') + ' at or above ' +
+                    formatDurationMs(3000) + ' in loaded events.'}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="muted perf-empty">
+              Performance: no perf samples loaded
+              {filters.packageName ? ' for ' + filters.packageName : ''} yet. Open an approved
+              debug app in the foreground and refresh. Samples, freezes and network
+              failures will appear here.
+            </p>
+          )}
 
           {pendingNew > 0 && (
             <div className="notice" style={{ marginBottom: 10 }}>
@@ -478,6 +719,8 @@ export function DebugPage(props: {
                       className={
                         'debug-row' +
                         (record.event.type === 'CRASH' ? ' crash' : '') +
+                        (record.event.type === 'FREEZE' ? ' freeze' : '') +
+                        (isNetworkFailure(record) ? ' netfail' : '') +
                         (key === selectedKey ? ' selected' : '')
                       }
                     >

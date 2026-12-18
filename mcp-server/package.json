@@ -1,6 +1,6 @@
 {
   "name": "droidbridge-mcp-server",
-  "version": "0.3.0-alpha.3",
+  "version": "0.3.0-alpha.4",
   "private": true,
   "description": "MCP server exposing DroidBridge device/APK tools over a phone hotspot connection",
   "type": "module",

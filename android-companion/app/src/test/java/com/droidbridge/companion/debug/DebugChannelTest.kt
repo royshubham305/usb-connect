@@ -29,12 +29,13 @@ class DebugChannelTest {
         id: String,
         type: String = "LOG",
         pkg: String = "com.example.app",
-        message: String = "hi"
+        message: String = "hi",
+        payloadJson: String? = null
     ): String =
         """{"protocol":"DBDP","version":"1.0","event_id":"$id","session_id":"s1",""" +
             """"build_id":"1.0+1","package":"$pkg","timestamp":$clock,"sequence":1,""" +
             """"type":"$type","severity":"INFO","recovered":false,""" +
-            """"payload":{"message":"$message"}}"""
+            """"payload":${payloadJson ?: """{"message":"$message"}"""}}"""
 
     private fun seedApproved(core: RelayCore, events: List<String>) {
         val caller = RelayCaller(
@@ -177,6 +178,8 @@ class DebugChannelTest {
         assertTrue(response.contains("\"storedEventCount\":0"))
         assertTrue(response.contains("\"droppedEventCount\":0"))
         assertTrue(response.contains("\"crashCount\":0"))
+        assertTrue(response.contains("\"freezeCount\":0"))
+        assertTrue(response.contains("\"networkFailureCount\":0"))
         assertTrue(response.contains("\"approvedAppCount\":0"))
         assertTrue(response.contains("\"pendingAppCount\":0"))
         assertTrue(response.contains("\"newestReceiveSequence\":0"))
@@ -385,5 +388,178 @@ class DebugChannelTest {
             """{"requestId":"g4","operation":"get_latest_crash","params":{"packageName":"com.example.missing"}}"""
         )
         assertTrue(noneForPackage.contains("\"event\":null"))
+    }
+
+    @Test
+    fun statusReportsFreezeAndNetworkFailureCounts() {
+        val core = testCore()
+        seedApproved(
+            core,
+            listOf(
+                eventJson("freeze-1", type = "FREEZE"),
+                eventJson("freeze-2", type = "FREEZE"),
+                eventJson(
+                    "net-fail", type = "NETWORK",
+                    payloadJson = """{"failureType":"UnknownHostException","statusCode":0}"""
+                ),
+                eventJson(
+                    "net-fail-status", type = "NETWORK",
+                    payloadJson = """{"failureType":null,"statusCode":503}"""
+                ),
+                eventJson(
+                    "net-ok", type = "NETWORK",
+                    payloadJson = """{"failureType":null,"statusCode":200}"""
+                )
+            )
+        )
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { core })
+        val client = openSession(manager)
+        val response = send(manager, client, """{"requestId":"s6","operation":"get_status"}""")
+        assertTrue(response.contains("\"storedEventCount\":5"))
+        assertTrue(response.contains("\"crashCount\":0"))
+        assertTrue(response.contains("\"freezeCount\":2"))
+        assertTrue(response.contains("\"networkFailureCount\":2"))
+    }
+
+    @Test
+    fun getLatestFreezeMirrorsLatestCrash() {
+        val core = testCore()
+        seedApproved(
+            core,
+            listOf(
+                eventJson("freeze-1", type = "FREEZE", message = "first hang"),
+                eventJson("log-1"),
+                eventJson("freeze-2", type = "FREEZE", message = "second hang")
+            )
+        )
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { core })
+        val client = openSession(manager)
+        val latest = send(
+            manager, client,
+            """{"requestId":"f1","operation":"get_latest_freeze","params":{}}"""
+        )
+        assertTrue(latest.contains("\"ok\":true"))
+        assertTrue(latest.contains("\"operation\":\"get_latest_freeze\""))
+        assertTrue(latest.contains("\"event_id\":\"freeze-2\""))
+        assertTrue(latest.contains("second hang"))
+        val forPackage = send(
+            manager, client,
+            """{"requestId":"f2","operation":"get_latest_freeze",""" +
+                """"params":{"packageName":"com.example.app"}}"""
+        )
+        assertTrue(forPackage.contains("\"event_id\":\"freeze-2\""))
+        val noneForPackage = send(
+            manager, client,
+            """{"requestId":"f3","operation":"get_latest_freeze",""" +
+                """"params":{"packageName":"com.example.missing"}}"""
+        )
+        assertTrue(noneForPackage.contains("\"event\":null"))
+    }
+
+    @Test
+    fun getPerfSummaryAggregatesNewestWindowForPackage() {
+        val core = testCore()
+        seedApproved(
+            core,
+            listOf(
+                eventJson(
+                    "perf-1", type = "PERF_SAMPLE",
+                    payloadJson = """{"heapUsedBytes":100,"cpuPercent":10.0}"""
+                ),
+                eventJson(
+                    "perf-2", type = "PERF_SAMPLE",
+                    payloadJson = """{"heapUsedBytes":200,"cpuPercent":20.0}"""
+                ),
+                eventJson("log-1"),
+                eventJson(
+                    "perf-3", type = "PERF_SAMPLE",
+                    payloadJson = """{"heapUsedBytes":300,"cpuPercent":30.0}"""
+                )
+            )
+        )
+        // A newer sample from another package must not leak into the window.
+        core.store.submit(
+            "com.example.other",
+            listOf(
+                eventJson(
+                    "perf-other", type = "PERF_SAMPLE", pkg = "com.example.other",
+                    payloadJson = """{"heapUsedBytes":9999,"cpuPercent":99.0}"""
+                )
+            )
+        )
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { core })
+        val client = openSession(manager)
+        val summary = send(
+            manager, client,
+            """{"requestId":"p6","operation":"get_perf_summary",""" +
+                """"params":{"packageName":"com.example.app","count":2}}"""
+        )
+        assertTrue(summary.contains("\"ok\":true"))
+        assertTrue(summary.contains("\"operation\":\"get_perf_summary\""))
+        assertTrue(summary.contains("\"packageName\":\"com.example.app\""))
+        assertTrue(summary.contains("\"requestedCount\":2"))
+        assertTrue(summary.contains("\"sampleCount\":2"))
+        assertTrue(summary.contains("\"event_id\":\"perf-3\""))
+        assertTrue(summary.contains("\"heapUsedBytes\":{\"min\":200,\"max\":300,\"average\":250.0}"))
+        assertTrue(summary.contains("\"cpuPercent\":{\"min\":20.0,\"max\":30.0,\"average\":25.0}"))
+
+        // No count means the default window, a huge count is capped.
+        val defaulted = send(
+            manager, client,
+            """{"requestId":"p7","operation":"get_perf_summary",""" +
+                """"params":{"packageName":"com.example.app"}}"""
+        )
+        assertTrue(defaulted.contains("\"requestedCount\":60"))
+        assertTrue(defaulted.contains("\"sampleCount\":3"))
+        val capped = send(
+            manager, client,
+            """{"requestId":"p8","operation":"get_perf_summary",""" +
+                """"params":{"packageName":"com.example.app","count":9999}}"""
+        )
+        assertTrue(capped.contains("\"requestedCount\":240"))
+        assertTrue(capped.contains("\"sampleCount\":3"))
+    }
+
+    @Test
+    fun getPerfSummaryEmptyWindowIsPlainNulls() {
+        val core = testCore()
+        seedApproved(core, listOf(eventJson("log-1")))
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { core })
+        val client = openSession(manager)
+        val summary = send(
+            manager, client,
+            """{"requestId":"p9","operation":"get_perf_summary",""" +
+                """"params":{"packageName":"com.example.missing"}}"""
+        )
+        assertTrue(summary.contains("\"ok\":true"))
+        assertTrue(summary.contains("\"packageName\":\"com.example.missing\""))
+        assertTrue(summary.contains("\"sampleCount\":0"))
+        assertTrue(summary.contains("\"latest\":null"))
+        assertTrue(summary.contains("\"heapUsedBytes\":null"))
+        assertTrue(summary.contains("\"cpuPercent\":null"))
+    }
+
+    @Test
+    fun listEventsFiltersStage6Types() {
+        val core = testCore()
+        val types = listOf(
+            "PERF_SAMPLE", "FREEZE", "FRAME", "LIFECYCLE", "NETWORK"
+        )
+        seedApproved(
+            core,
+            types.mapIndexed { index, type -> eventJson("stage6-$index", type = type) }
+        )
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { core })
+        val client = openSession(manager)
+        types.forEachIndexed { index, type ->
+            val response = send(
+                manager, client,
+                """{"requestId":"t$index","operation":"list_events",""" +
+                    """"params":{"type":"$type"}}"""
+            )
+            assertTrue(response.contains("\"ok\":true"))
+            assertTrue(response.contains("\"event_id\":\"stage6-$index\""))
+            assertTrue(response.contains("\"type\":\"$type\""))
+        }
     }
 }

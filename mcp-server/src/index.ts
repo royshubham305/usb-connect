@@ -140,7 +140,7 @@ async function apiGetBytes(p: string, auth = false): Promise<{ bytes: Buffer; co
   return { bytes: arr, contentType: res.headers.get('content-type') || 'application/octet-stream' };
 }
 
-const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.3' });
+const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.4' });
 
 function ok(data: any) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
@@ -286,7 +286,7 @@ async function debugTarget() {
   return { host: target.host, port: target.port, token, setupKey: key };
 }
 
-server.tool('get_debug_status', 'Check the encrypted debug channel status on the phone. Requires automatic pairing setup. Returns companion and debug protocol versions, session expiry, stored, dropped and crash event counts, approved and pending app counts, and the newest receive sequence.', {}, async () => {
+server.tool('get_debug_status', 'Check the encrypted debug channel status on the phone. Requires automatic pairing setup. Returns companion and debug protocol versions, session expiry, stored, dropped and crash event counts, freeze and network failure counts when the phone reports them (null on older phones), approved and pending app counts, and the newest receive sequence.', {}, async () => {
   try {
     return ok(await debugClient.getStatus(await debugTarget()));
   } catch (e: any) { return err(e); }
@@ -304,7 +304,7 @@ server.tool('list_debug_events', 'List debug events stored on the phone over the
   afterSequence: z.number().int().min(0).optional().describe('Return events received after this sequence number'),
   limit: z.number().int().min(1).optional().describe('Most events to return in one page, the phone may return fewer to fit one reply'),
   packageName: z.string().min(1).optional().describe('Only return events from this app package'),
-  type: z.string().min(1).optional().describe('Only return events of this type, for example crash or log')
+  type: z.string().min(1).optional().describe('Only return events of this type, for example CRASH, LOG, PERF_SAMPLE, FREEZE, FRAME, LIFECYCLE or NETWORK')
 }, async (args) => {
   try {
     return ok(await debugClient.listEvents(await debugTarget(), args));
@@ -312,10 +312,36 @@ server.tool('list_debug_events', 'List debug events stored on the phone over the
 });
 
 server.tool('get_debug_event', 'Read one debug event stored on the phone by its event ID over the encrypted debug channel. Requires automatic pairing setup.', {
-  eventId: z.string().min(1).describe('Event ID from list_debug_events or get_latest_crash')
+  eventId: z.string().min(1).describe('Event ID from list_debug_events, get_latest_crash, get_latest_freeze or list_network_failures')
 }, async ({ eventId }) => {
   try {
     return ok(await debugClient.getEvent(await debugTarget(), eventId));
+  } catch (e: any) { return err(e); }
+});
+
+server.tool('get_latest_freeze', 'Read the newest main thread freeze event stored on the phone over the encrypted debug channel, with its block duration and main thread stack trace in the payload. Requires automatic pairing setup and a stage 6 phone. Returns a null event when no freeze is stored. Pass packageName to limit the search to one app.', {
+  packageName: z.string().min(1).optional().describe('Only return a freeze from this app package')
+}, async ({ packageName }) => {
+  try {
+    return ok(await debugClient.getLatestFreeze(await debugTarget(), packageName));
+  } catch (e: any) { return err(e); }
+});
+
+server.tool('get_perf_summary', 'Read the performance summary for an app from the phone over the encrypted debug channel: the newest performance sample plus heap and CPU minimum, maximum and average over recent samples, computed on the phone. Requires automatic pairing setup and a stage 6 phone. Pass packageName to pick one app and count to set how many recent samples are aggregated.', {
+  packageName: z.string().min(1).optional().describe('Only summarise samples from this app package'),
+  count: z.number().int().min(1).max(1000).optional().describe('How many recent samples the phone aggregates')
+}, async (args) => {
+  try {
+    return ok(await debugClient.getPerfSummary(await debugTarget(), args));
+  } catch (e: any) { return err(e); }
+});
+
+server.tool('list_network_failures', 'List recent failed or slow network events stored on the phone over the encrypted debug channel, newest first. Failed means a failure type is present, the status code is 0, or the status code is 400 and above. Slow means durationMs is at or above 3000, even when the call succeeded. Requires automatic pairing setup. Only calls the app recorded through the SDK network capture appear here, with host and path only, never headers or bodies.', {
+  packageName: z.string().min(1).optional().describe('Only return network events from this app package'),
+  limit: z.number().int().min(1).max(200).optional().describe('Most failed or slow events to return, default 20')
+}, async (args) => {
+  try {
+    return ok(await debugClient.listNetworkFailures(await debugTarget(), args));
   } catch (e: any) { return err(e); }
 });
 

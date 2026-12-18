@@ -1,5 +1,6 @@
 package com.droidbridge.debug
 
+import android.app.Application
 import android.content.Context
 import android.os.Build
 import android.os.Process
@@ -16,13 +17,14 @@ import kotlin.system.exitProcess
 /**
  * Debug only SDK entry point.
  * Automatic start happens through DebugInitProvider in debug builds.
- * Main process only in this first version. No network code lives here.
+ * Main process only. The SDK itself does no networking, network events
+ * only record calls the host app made and chose to report.
  * Events are saved locally first, then copied to the companion app on the
  * same phone once the user approves this app there.
  */
 object DroidBridge {
 
-    const val SDK_VERSION = "0.3.0-alpha.3"
+    const val SDK_VERSION = "0.3.0-alpha.4"
     const val PROTOCOL_VERSION = "1.0"
 
     const val RELAY_COMPANION_MISSING = RelayEngine.STATE_COMPANION_MISSING
@@ -54,6 +56,18 @@ object DroidBridge {
 
     @Volatile
     private var relayEngine: RelayEngine? = null
+
+    @Volatile
+    private var performanceMonitor: PerformanceMonitor? = null
+
+    @Volatile
+    private var performanceEnabled = true
+
+    @Volatile
+    private var perfSampleIntervalMs = DEFAULT_PERF_SAMPLE_INTERVAL_MS
+
+    @Volatile
+    private var freezeThresholdMs = DEFAULT_FREEZE_THRESHOLD_MS
 
     private val relayExecutor: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -92,6 +106,7 @@ object DroidBridge {
                 }
             )
             relayEngine = engine
+            startPerformanceMonitor(appContext)
             // Shortly after start, so a recovered crash goes out on relaunch.
             scheduleRelay(delayMs = 1500, force = false)
         }
@@ -130,6 +145,94 @@ object DroidBridge {
         }
     }
 
+    /**
+     * Turns perf samples, the freeze watchdog and frame summaries on or
+     * off. Lifecycle events and manual network records stay available.
+     * Defaults on, since this SDK only ships in debug builds.
+     */
+    fun setPerformanceEnabled(enabled: Boolean) {
+        try {
+            performanceEnabled = enabled
+            performanceMonitor?.applySettingsChanged()
+        } catch (_: Exception) {
+        }
+    }
+
+    fun isPerformanceEnabled(): Boolean = performanceEnabled
+
+    /** Perf sample interval in the foreground. Clamped to 1s to 60s. */
+    fun setPerfSampleIntervalMs(intervalMs: Long) {
+        try {
+            perfSampleIntervalMs = intervalMs.coerceIn(1_000L, 60_000L)
+            performanceMonitor?.applySettingsChanged()
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Main thread block time that counts as a freeze. Clamped 500ms to 30s. */
+    fun setFreezeThresholdMs(thresholdMs: Long) {
+        try {
+            freezeThresholdMs = thresholdMs.coerceIn(500L, 30_000L)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Records one network call the app made itself. Only method, host and
+     * path are kept, with query values stripped. Never pass headers,
+     * bodies or tokens here, they have no field to land in.
+     * Failures, slow calls and successes are all recorded. Successes are
+     * kept so a working call is visible beside a failing one, and the
+     * store drop order removes network records before crashes if the
+     * store ever fills.
+     */
+    fun recordNetwork(
+        method: String,
+        url: String,
+        statusCode: Int?,
+        durationMs: Long,
+        requestBytes: Long? = null,
+        responseBytes: Long? = null,
+        failureType: String? = null
+    ) {
+        try {
+            val redacted = NetworkRedaction.redact(url)
+            val safeMethod = method.uppercase().take(16).ifBlank { "GET" }
+            val safeFailure = failureType?.take(128)?.ifBlank { null }
+            val safeDuration = durationMs.coerceAtLeast(0L)
+            val payload = LinkedHashMap<String, Any?>()
+            payload["message"] = safeMethod + " " + redacted.host + redacted.path + " " +
+                (safeFailure ?: statusCode?.toString() ?: "no status") +
+                " " + safeDuration + "ms"
+            payload["method"] = safeMethod
+            payload["host"] = redacted.host
+            payload["path"] = redacted.path
+            if (statusCode != null) payload["statusCode"] = statusCode
+            payload["durationMs"] = safeDuration
+            if (requestBytes != null && requestBytes >= 0) {
+                payload["requestBytes"] = requestBytes
+            }
+            if (responseBytes != null && responseBytes >= 0) {
+                payload["responseBytes"] = responseBytes
+            }
+            if (safeFailure != null) payload["failureType"] = safeFailure
+            payload["slow"] = NetworkRedaction.isSlow(safeDuration)
+            payload["success"] = NetworkRedaction.isSuccess(statusCode, safeFailure)
+            writeEvent(
+                type = DebugEvent.TYPE_NETWORK,
+                severity = NetworkRedaction.severity(statusCode, safeDuration, safeFailure),
+                payload = payload
+            )
+            if (safeFailure != null || NetworkRedaction.isSlow(safeDuration)) {
+                scheduleRelay(delayMs = 500, force = false)
+            } else {
+                scheduleRelay(delayMs = 5000, force = false)
+            }
+        } catch (_: Exception) {
+            // Recording must never crash the host app.
+        }
+    }
+
     /** Ask the relay to try sending waiting events now. Never blocks. */
     fun sendNow() {
         try {
@@ -150,6 +253,46 @@ object DroidBridge {
             }
         } catch (_: Exception) {
             RelayState(RELAY_COMPANION_MISSING, 0, 0)
+        }
+    }
+
+    private fun startPerformanceMonitor(appContext: Context) {
+        try {
+            val application = appContext as? Application ?: return
+            val monitor = PerformanceMonitor(
+                application = application,
+                emit = { type, severity, payload ->
+                    emitPerformanceEvent(type, severity, payload)
+                },
+                performanceEnabled = { performanceEnabled },
+                sampleIntervalMs = { perfSampleIntervalMs },
+                freezeThresholdMs = { freezeThresholdMs }
+            )
+            performanceMonitor = monitor
+            monitor.start()
+        } catch (_: Exception) {
+            // Performance capture must never break SDK start.
+        }
+    }
+
+    private fun emitPerformanceEvent(
+        type: String,
+        severity: String,
+        payload: Map<String, Any?>
+    ) {
+        try {
+            writeEvent(type = type, severity = severity, payload = payload)
+            when (type) {
+                // A freeze is the headline signal, send it soon.
+                DebugEvent.TYPE_FREEZE -> scheduleRelay(delayMs = 500, force = false)
+                // Lifecycle bursts debounce into one batch, like logs.
+                DebugEvent.TYPE_LIFECYCLE ->
+                    scheduleRelay(delayMs = 2000, force = false, debounce = true)
+                // Samples and frame summaries ride the next relay attempt
+                // instead of forcing one every few seconds.
+                else -> scheduleRelay(delayMs = 10_000, force = false)
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -267,6 +410,9 @@ object DroidBridge {
     }
 
     private fun currentBuildId(): String = buildLabel ?: buildId
+
+    private const val DEFAULT_PERF_SAMPLE_INTERVAL_MS = 5_000L
+    private const val DEFAULT_FREEZE_THRESHOLD_MS = 2_000L
 
     private fun readBuildId(context: Context): String {
         return try {

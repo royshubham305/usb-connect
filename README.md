@@ -33,8 +33,8 @@ There is no server in the middle. Nothing goes to the cloud. Both devices just n
 - **File transfer.** Send files from PC to phone, and from phone to PC, with progress on both devices.
 - **MCP server.** Let an AI agent do the same things from OpenCode or another MCP client, including automatic pairing.
 - **Encrypted debug channel.** The desktop app and the MCP server can open an encrypted debug session with the phone, ask for debug status, list stored debug events, and read the latest crash with its stack trace. Only debug traffic is encrypted. Screen, files and input are not encrypted yet, see Security below.
-- **Debug workspace.** The desktop app has a Debug page in the sidebar with live event counts, filters for package, type and severity, text search over loaded events, a crashes only view, full event detail with copy and download, and pause for reading a stack trace without the list moving.
-- **Debug SDK and Test Lab.** A small Kotlin library can sit inside a debug build of your own app and record logs, handled exceptions and real crashes with stack traces. Test Lab is a sample app that shows it working. After you approve the app once in the companion, events are relayed to the companion, stored there encrypted, and read back by the desktop app and MCP over the encrypted debug channel. A crash is delivered on the next app launch, because the dying process cannot send it.
+- **Debug workspace.** The desktop app has a Debug page in the sidebar with live event counts, filters for package, type and severity, text search over loaded events, a crashes only view, full event detail with copy and download, and pause for reading a stack trace without the list moving. A Performance section shows the latest heap and CPU readings with small charts, the latest freeze, and network failures.
+- **Debug SDK and Test Lab.** A small Kotlin library can sit inside a debug build of your own app and record logs, handled exceptions and real crashes with stack traces. It also samples heap, CPU and thread count while the app is in the foreground, records main thread freezes with a stack trace, slow frame summaries, activity lifecycle changes, and network calls you opt in through an OkHttp interceptor or a manual call, with query values stripped and no headers or bodies ever recorded. Test Lab is a sample app that shows it working, with buttons to allocate memory, burn CPU, freeze the main thread, slow frames, and make a real network success and failure call. After you approve the app once in the companion, events are relayed to the companion, stored there encrypted, and read back by the desktop app and MCP over the encrypted debug channel. A crash is delivered on the next app launch, because the dying process cannot send it.
 
 ## How it works
 
@@ -45,9 +45,9 @@ There is no server in the middle. Nothing goes to the cloud. Both devices just n
 
 ## Install
 
-Downloads are on the GitHub releases page. The current prerelease is v0.3.0-alpha.3, with three files: `DroidBridge-0.3.0-alpha.3.exe` for Windows, `DroidBridge-companion-0.3.0-alpha.3.apk` for the phone, and `DroidBridge-TestLab-0.3.0-alpha.3.apk` for the crash capture sample. A `SHA256SUMS.txt` file lists checksums for all three.
+Downloads are on the GitHub releases page. The current prerelease is v0.3.0-alpha.4, with three files: `DroidBridge-0.3.0-alpha.4.exe` for Windows, `DroidBridge-companion-0.3.0-alpha.4.apk` for the phone, and `DroidBridge-TestLab-0.3.0-alpha.4.apk` for the crash capture sample. A `SHA256SUMS.txt` file lists checksums for all three.
 
-The EXE is not code signed yet, so Windows may warn about an unknown publisher. The APK files are debug signed with a new key in this prerelease. If installing over an older DroidBridge Test or Test Lab copy fails, uninstall the older copy first. Pairing, app approval and stored debug events reset when you do that. Google Play Protect may hard block installing the companion APK by tapping the file, because the companion declares an accessibility service and the install packages permission. If that happens, install it with Android Studio or ADB instead. That is the reliable route. Test Lab asks for neither of those things and installs normally.
+The EXE is not code signed yet, so Windows may warn about an unknown publisher. The APK files are debug signed. Alpha 4 uses the same signing key as alpha 3, so it installs over alpha 3 copies. If installing over an older alpha 2 or earlier copy fails, uninstall the older copy first. Pairing, app approval and stored debug events reset when you do that. Google Play Protect may hard block installing the companion APK by tapping the file, because the companion declares an accessibility service and the install packages permission. If that happens, install it with Android Studio or ADB instead. That is the reliable route. Test Lab asks for neither of those things and installs normally.
 
 After updating, run automatic pairing setup again on the desktop app and on the MCP server. The debug channel needs a second stored key that older setups do not have.
 
@@ -60,7 +60,7 @@ Install the companion APK on your phone, from the prerelease download above or b
 Two Windows options:
 
 - **Installer.** Install `desktop\release\DroidBridge-Setup.msi` for your Windows account, then launch DroidBridge from Start. Uninstall later through Windows Settings, Apps. Your received files stay in Downloads.
-- **Portable.** Run `DroidBridge-0.3.0-alpha.3.exe`. No install needed.
+- **Portable.** Run `DroidBridge-0.3.0-alpha.4.exe`. No install needed.
 
 If an older copy is still running, exit it in Task Manager first, so it releases port 8787. The app window opens by itself at `http://127.0.0.1:8787`.
 
@@ -150,7 +150,7 @@ For manual access, use `pair` with the current rotating code shown on the phone.
 
 ### MCP tools
 
-The 18 tools are:
+The 21 tools are:
 
 | Tool | What it does |
 | --- | --- |
@@ -172,6 +172,9 @@ The 18 tools are:
 | `get_latest_crash` | Read the newest crash and stack trace from the phone |
 | `list_debug_events` | List stored debug events from the phone, newest pages by cursor |
 | `get_debug_event` | Read one stored debug event by its ID |
+| `get_latest_freeze` | Read the newest main thread freeze and its stack trace |
+| `get_perf_summary` | Read the latest heap and CPU sample with recent min, max and average |
+| `list_network_failures` | List recent failed or slow network calls recorded by the SDK |
 
 ## Build from source
 
@@ -205,7 +208,7 @@ npm run build
 npm run build:exe
 ```
 
-The output is `desktop/release/DroidBridge.exe`. The versioned portable build takes its name from the version in `desktop/package.json`, for example `DroidBridge-0.3.0-alpha.3.exe`.
+The output is `desktop/release/DroidBridge.exe`. The versioned portable build takes its name from the version in `desktop/package.json`, for example `DroidBridge-0.3.0-alpha.4.exe`.
 
 ### Windows installer
 
@@ -251,7 +254,7 @@ So the rule is simple. Use your own phone hotspot, with a strong password, and d
 - This is a local hotspot tool only. There is no cloud relay. Both devices must be on the same hotspot network.
 - The desktop app is for Windows. The installer is per user, x64.
 - Automatic pairing needs the clocks on both devices to agree. Leave automatic date and time on.
-- This prerelease is version 0.3.0-alpha.3. The relay path was proven on a real phone and PC, with a Test Lab crash read on the desktop over the phone hotspot. The desktop Debug workspace still needs its PC proof run, and a few checks are still open: MCP latest crash read, duplicate send safety, revoke and approve again, companion restart persistence, and a hotspot packet capture. They are stated here plainly rather than claimed as done. A crash reaches the companion on the next app launch, not at the moment of the crash, and only after you approve the tested app in the companion. Clearing stored debug events stays on the phone.
+- The current prerelease download is version 0.3.0-alpha.4. The relay path, the MCP latest crash read, the desktop Debug page and stage 6 performance monitoring were proven on a real phone and PC over the phone hotspot, including heap and CPU charts, a main thread freeze record and a network failure record. A few checks are still open: the MCP performance tools on an agent, duplicate send safety, revoke and approve again, companion restart persistence, and a hotspot packet capture. They are stated here plainly rather than claimed as done. A crash reaches the companion on the next app launch, not at the moment of the crash, and only after you approve the tested app in the companion. Clearing stored debug events stays on the phone. Performance sampling runs only while the tested app is in the foreground, CPU percent is a trend signal, and network capture only sees calls routed through the interceptor or the manual API.
 - The companion APK is debug signed, and Google Play Protect may hard block sideloading it. Android Studio or ADB install is the reliable route for now.
 - The Windows EXE is not code signed yet, so Windows may warn about an unknown publisher.
 

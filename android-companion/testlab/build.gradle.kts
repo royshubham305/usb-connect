@@ -11,8 +11,8 @@ android {
         applicationId = "com.droidbridge.testlab"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.0-alpha.3"
+        versionCode = 5
+        versionName = "0.3.0-alpha.4"
     }
 
     buildTypes {
@@ -33,4 +33,7 @@ android {
 
 dependencies {
     debugImplementation(project(":debug"))
+    // The debug SDK keeps OkHttp compile only, so the host app provides
+    // it. Test Lab provides it in debug builds for the network buttons.
+    debugImplementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

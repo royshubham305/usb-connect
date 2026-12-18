@@ -41,6 +41,11 @@ data class DebugEvent(
         const val TYPE_LOG = "LOG"
         const val TYPE_CRASH = "CRASH"
         const val TYPE_HANDLED_ERROR = "HANDLED_ERROR"
+        const val TYPE_PERF_SAMPLE = "PERF_SAMPLE"
+        const val TYPE_FREEZE = "FREEZE"
+        const val TYPE_FRAME = "FRAME"
+        const val TYPE_LIFECYCLE = "LIFECYCLE"
+        const val TYPE_NETWORK = "NETWORK"
 
         fun fromJson(text: String): DebugEvent {
             val root = Json.parse(text) as? Map<*, *>

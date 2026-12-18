@@ -35,6 +35,9 @@ export interface DebugStatus {
   storedEventCount: number | null;
   droppedEventCount: number | null;
   crashCount: number | null;
+  /** Stage 6 counts. Null when the phone does not report them. */
+  freezeCount: number | null;
+  networkFailureCount: number | null;
   approvedAppCount: number | null;
   pendingAppCount: number | null;
   newestReceiveSequence: number | null;
@@ -98,6 +101,33 @@ export interface GetLatestCrashResult {
   [key: string]: unknown;
 }
 
+export interface GetLatestFreezeResult {
+  requestId: string;
+  ok: true;
+  operation: 'get_latest_freeze';
+  event: DebugEventRecord | null;
+  [key: string]: unknown;
+}
+
+export interface GetPerfSummaryParams {
+  packageName?: string;
+  /** How many recent samples the phone aggregates. */
+  count?: number;
+}
+
+/**
+ * Perf summary reply, kept loose on purpose. The phone computes the newest
+ * sample plus heap and CPU min, max and average over recent samples, and
+ * the workspace parser tolerates flat and nested field shapes. A latest
+ * sample record, when present, is validated like any other event record.
+ */
+export interface GetPerfSummaryResult {
+  requestId: string;
+  ok: true;
+  operation: 'get_perf_summary';
+  [key: string]: unknown;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -120,6 +150,10 @@ function normalizeStatus(data: any): DebugStatus {
     storedEventCount: countOrNull(data.storedEventCount),
     droppedEventCount: countOrNull(data.droppedEventCount),
     crashCount: countOrNull(data.crashCount),
+    freezeCount: countOrNull(data.freezeCount ?? data.freezeEventCount),
+    networkFailureCount: countOrNull(
+      data.networkFailureCount ?? data.networkFailures ?? data.networkFailureEventCount
+    ),
     approvedAppCount: countOrNull(data.approvedAppCount),
     pendingAppCount: countOrNull(data.pendingAppCount),
     newestReceiveSequence: countOrNull(data.newestReceiveSequence),
@@ -169,6 +203,58 @@ function cleanListParams(params: ListEventsParams): Record<string, unknown> {
     clean.type = params.type;
   }
   return clean;
+}
+
+export function cleanPackageParams(packageName?: string): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  if (packageName !== undefined) {
+    if (typeof packageName !== 'string' || !packageName) throw new Error('packageName must not be empty.');
+    clean.packageName = packageName;
+  }
+  return clean;
+}
+
+export function cleanPerfSummaryParams(params: GetPerfSummaryParams = {}): Record<string, unknown> {
+  const clean = cleanPackageParams(params.packageName);
+  if (params.count !== undefined) {
+    if (!Number.isSafeInteger(params.count) || params.count < 1) {
+      throw new Error('count must be a whole number of 1 or more.');
+    }
+    clean.count = params.count;
+  }
+  return clean;
+}
+
+function normalizeLatestEventResult(data: any, label: string): any {
+  if (!('event' in data)) throw new Error('Unexpected debug ' + label + ' response from the phone.');
+  return {
+    ...data,
+    event: data.event === null ? null : validateEventRecord(data.event)
+  };
+}
+
+function normalizePerfSummaryResult(data: any): GetPerfSummaryResult {
+  const result = { ...data } as GetPerfSummaryResult;
+  // Validate a latest sample record when the phone sends one, in whichever
+  // field it uses. Bare stats shapes pass through for the workspace parser.
+  for (const key of ['latestSample', 'latest', 'event', 'sample', 'newestSample']) {
+    const value = (data as any)[key];
+    if (value && typeof value === 'object' && !Array.isArray(value) && 'receiveSequence' in value) {
+      result[key] = value === null ? null : validateEventRecord(value);
+    }
+  }
+  const summary = (data as any).summary;
+  if (summary && typeof summary === 'object' && !Array.isArray(summary)) {
+    const cleanSummary = { ...summary };
+    for (const key of ['latestSample', 'latest', 'event', 'sample', 'newestSample']) {
+      const value = summary[key];
+      if (value && typeof value === 'object' && !Array.isArray(value) && 'receiveSequence' in value) {
+        cleanSummary[key] = validateEventRecord(value);
+      }
+    }
+    result.summary = cleanSummary;
+  }
+  return result;
 }
 
 function normalizeListResult(data: any): ListEventsResult {
@@ -617,17 +703,28 @@ export class DebugChannelClient {
   }
 
   async getLatestCrash(packageName?: string): Promise<GetLatestCrashResult> {
-    const params: Record<string, unknown> = {};
-    if (packageName !== undefined) {
-      if (typeof packageName !== 'string' || !packageName) throw new Error('packageName must not be empty.');
-      params.packageName = packageName;
-    }
-    return this.request('get_latest_crash', params, data => {
-      if (!('event' in data)) throw new Error('Unexpected debug crash response from the phone.');
-      return {
-        ...data,
-        event: data.event === null ? null : validateEventRecord(data.event)
-      } as GetLatestCrashResult;
-    });
+    return this.request(
+      'get_latest_crash',
+      cleanPackageParams(packageName),
+      data => normalizeLatestEventResult(data, 'crash') as GetLatestCrashResult
+    );
+  }
+
+  /** Stage 6. Older phones refuse this operation; callers fall back to loaded events. */
+  async getLatestFreeze(packageName?: string): Promise<GetLatestFreezeResult> {
+    return this.request(
+      'get_latest_freeze',
+      cleanPackageParams(packageName),
+      data => normalizeLatestEventResult(data, 'freeze') as GetLatestFreezeResult
+    );
+  }
+
+  /** Stage 6. Older phones refuse this operation; callers fall back to loaded events. */
+  async getPerfSummary(params: GetPerfSummaryParams = {}): Promise<GetPerfSummaryResult> {
+    return this.request(
+      'get_perf_summary',
+      cleanPerfSummaryParams(params),
+      normalizePerfSummaryResult
+    );
   }
 }

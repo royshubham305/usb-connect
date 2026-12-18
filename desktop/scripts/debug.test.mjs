@@ -5,6 +5,8 @@ import {
   SequenceGuard,
   base64ToBytes,
   buildTranscript,
+  cleanPackageParams,
+  cleanPerfSummaryParams,
   bytesToBase64,
   decryptFrame,
   decryptRaw,
@@ -382,4 +384,97 @@ test('mock phone error reply passes through, malformed replies rejected', async 
   await assert.rejects(phone.client.listEvents({ afterSequence: -1 }), /afterSequence/);
   await assert.rejects(phone.client.getEvent(''), /eventId/);
   assert.equal(phone.requests.length, before, 'invalid params must not reach the phone');
+});
+
+test('stage 6 param shaping is exact', () => {
+  assert.deepEqual(cleanPackageParams(), {});
+  assert.deepEqual(cleanPackageParams('com.example.app'), { packageName: 'com.example.app' });
+  assert.throws(() => cleanPackageParams(''), /packageName/);
+  assert.deepEqual(cleanPerfSummaryParams(), {});
+  assert.deepEqual(
+    cleanPerfSummaryParams({ packageName: 'com.example.app', count: 60 }),
+    { packageName: 'com.example.app', count: 60 }
+  );
+  assert.throws(() => cleanPerfSummaryParams({ count: 0 }), /count/);
+  assert.throws(() => cleanPerfSummaryParams({ count: 1.5 }), /count/);
+});
+
+// Simulation only, same mock phone approach as above.
+test('mock phone stage 6 freeze, perf summary and status counts', async () => {
+  const phone = await makeMockPhone(request => {
+    if (request.operation === 'get_status') {
+      return {
+        companionVersion: 'mock',
+        debugProtocolVersion: '1',
+        sessionExpiresAt: Date.now() + 3600000,
+        storedEventCount: 5,
+        crashCount: 1,
+        freezeCount: 2,
+        networkFailureCount: 3,
+        newestReceiveSequence: 20
+      };
+    }
+    if (request.operation === 'get_latest_freeze') {
+      return {
+        event: request.params.packageName === 'com.example.none'
+          ? null
+          : sampleRecord('freeze-1', 18, 'FREEZE')
+      };
+    }
+    if (request.operation === 'get_perf_summary') {
+      return {
+        packageName: request.params.packageName || 'com.example.app',
+        sampleCount: request.params.count || 10,
+        latestSample: sampleRecord('perf-1', 20, 'PERF_SAMPLE'),
+        heapUsed: { minBytes: 100, maxBytes: 300, averageBytes: 200 },
+        cpu: { min: 1, max: 9, average: 5 }
+      };
+    }
+    throw new Error('Unexpected operation ' + request.operation);
+  });
+
+  const status = await phone.client.getStatus();
+  assert.equal(status.freezeCount, 2);
+  assert.equal(status.networkFailureCount, 3);
+
+  const freeze = await phone.client.getLatestFreeze('com.example.app');
+  assert.equal(freeze.event.event.event_id, 'freeze-1');
+  assert.equal(freeze.event.event.type, 'FREEZE');
+  const none = await phone.client.getLatestFreeze('com.example.none');
+  assert.equal(none.event, null);
+
+  const summary = await phone.client.getPerfSummary({ packageName: 'com.example.app', count: 60 });
+  assert.equal(summary.sampleCount, 60);
+  assert.equal(summary.latestSample.event.event_id, 'perf-1');
+  assert.equal(summary.heapUsed.averageBytes, 200);
+
+  assert.deepEqual(
+    phone.requests.map(r => [r.operation, r.params]),
+    [
+      ['get_status', {}],
+      ['get_latest_freeze', { packageName: 'com.example.app' }],
+      ['get_latest_freeze', { packageName: 'com.example.none' }],
+      ['get_perf_summary', { packageName: 'com.example.app', count: 60 }]
+    ]
+  );
+  assert.equal(phone.handshakes(), 1, 'session should be reused across operations');
+});
+
+test('mock phone without stage 6 counts reports null, not zero', async () => {
+  const phone = await makeMockPhone(request => {
+    if (request.operation === 'get_status') {
+      return {
+        companionVersion: 'mock',
+        debugProtocolVersion: '1',
+        sessionExpiresAt: Date.now() + 3600000,
+        storedEventCount: 1,
+        crashCount: 0,
+        newestReceiveSequence: 4
+      };
+    }
+    throw new Error('Unexpected operation ' + request.operation);
+  });
+  const status = await phone.client.getStatus();
+  assert.equal(status.freezeCount, null);
+  assert.equal(status.networkFailureCount, null);
 });

@@ -29,5 +29,8 @@ android {
 }
 
 dependencies {
+    // Compile only. The host app provides its own OkHttp version, and the
+    // interceptor class is only loaded when the developer adds it.
+    compileOnly("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
 }

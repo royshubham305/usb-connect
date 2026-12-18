@@ -33,8 +33,9 @@ data class DebugFrame(
 /**
  * Encrypted debug channel sessions for the companion.
  * Read operations over the relay event store: get_status, list_events,
- * get_event and get_latest_crash. Clearing events is not a channel
- * operation. It lives in the companion Debug section.
+ * get_event, get_latest_crash, get_latest_freeze and get_perf_summary.
+ * Clearing events is not a channel operation. It lives in the
+ * companion Debug section.
  * Pure JVM logic with an injectable clock for unit tests.
  */
 internal class DebugChannelManager(
@@ -258,6 +259,8 @@ internal class DebugChannelManager(
                 "list_events" -> listEventsResponse(requestId, params)
                 "get_event" -> getEventResponse(requestId, params)
                 "get_latest_crash" -> latestCrashResponse(requestId, params)
+                "get_latest_freeze" -> latestFreezeResponse(requestId, params)
+                "get_perf_summary" -> perfSummaryResponse(requestId, params)
                 else -> errorResponse(requestId, "Unknown debug operation.")
             }
         } catch (_: Exception) {
@@ -286,6 +289,8 @@ internal class DebugChannelManager(
             put("storedEventCount", stats.storedCount)
             put("droppedEventCount", stats.droppedCount)
             put("crashCount", stats.crashCount)
+            put("freezeCount", stats.freezeCount)
+            put("networkFailureCount", stats.networkFailureCount)
             put("approvedAppCount", core.registry.approvedCount())
             put("pendingAppCount", core.registry.pendingCount())
             put("newestReceiveSequence", stats.newestReceiveSequence)
@@ -357,18 +362,94 @@ internal class DebugChannelManager(
         }.toString()
     }
 
-    private fun latestCrashResponse(requestId: String, params: JsonObject): String {
+    private fun latestCrashResponse(requestId: String, params: JsonObject): String =
+        latestEventResponse(requestId, params, "get_latest_crash") { packageName ->
+            relay().store.latestCrash(packageName)
+        }
+
+    private fun latestFreezeResponse(requestId: String, params: JsonObject): String =
+        latestEventResponse(requestId, params, "get_latest_freeze") { packageName ->
+            relay().store.latestFreeze(packageName)
+        }
+
+    private fun latestEventResponse(
+        requestId: String,
+        params: JsonObject,
+        operation: String,
+        latest: (String?) -> StoredRelayEvent?
+    ): String {
         val packageName = params["packageName"]?.jsonPrimitive?.contentOrNull
             ?.takeIf { it.isNotBlank() }
-        val event = relay().store.latestCrash(packageName)
+        val event = latest(packageName)
         return buildJsonObject {
             put("requestId", requestId)
             put("ok", true)
-            put("operation", "get_latest_crash")
+            put("operation", operation)
             if (event == null) {
                 put("event", JsonNull)
             } else {
                 put("event", Json.parseToJsonElement(wrapperJson(event)))
+            }
+        }.toString()
+    }
+
+    /**
+     * Newest PERF_SAMPLE plus heap and CPU min, max and average over the
+     * last count samples for a package, computed here from stored
+     * payloads so the reply stays small. count defaults to 60 and is
+     * capped at RelayEventStore.MAX_PERF_SUMMARY_SAMPLES, limit is read
+     * as an alias. Without a packageName the window spans every package,
+     * the same way get_latest_crash does. No samples is a plain empty
+     * summary, latest and both figure objects null, sampleCount 0.
+     */
+    private fun perfSummaryResponse(requestId: String, params: JsonObject): String {
+        val packageName = params["packageName"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        val requested = params["count"]?.jsonPrimitive?.intOrNull
+            ?: params["limit"]?.jsonPrimitive?.intOrNull
+            ?: DEFAULT_PERF_SUMMARY_COUNT
+        val count = requested.coerceIn(1, RelayEventStore.MAX_PERF_SUMMARY_SAMPLES)
+        val samples = relay().store.perfSamples(packageName, count)
+        val payloads = samples.mapNotNull { PerfSummaryCalculator.payloadOf(it.eventJson) }
+        // sampleCount is the window size even if a payload is unreadable.
+        val summary = PerfSummaryCalculator.summarize(payloads)
+            .copy(sampleCount = samples.size)
+        val latest = samples.lastOrNull()
+        return buildJsonObject {
+            put("requestId", requestId)
+            put("ok", true)
+            put("operation", "get_perf_summary")
+            if (packageName == null) {
+                put("packageName", JsonNull)
+            } else {
+                put("packageName", packageName)
+            }
+            put("requestedCount", count)
+            put("sampleCount", summary.sampleCount)
+            if (latest == null) {
+                put("latest", JsonNull)
+            } else {
+                put("latest", Json.parseToJsonElement(wrapperJson(latest)))
+            }
+            val heap = summary.heap
+            if (heap == null) {
+                put("heapUsedBytes", JsonNull)
+            } else {
+                put("heapUsedBytes", buildJsonObject {
+                    put("min", heap.minBytes)
+                    put("max", heap.maxBytes)
+                    put("average", heap.averageBytes)
+                })
+            }
+            val cpu = summary.cpu
+            if (cpu == null) {
+                put("cpuPercent", JsonNull)
+            } else {
+                put("cpuPercent", buildJsonObject {
+                    put("min", cpu.minPercent)
+                    put("max", cpu.maxPercent)
+                    put("average", cpu.averagePercent)
+                })
             }
         }.toString()
     }
@@ -406,6 +487,7 @@ internal class DebugChannelManager(
         private const val LIST_RESPONSE_OVERHEAD_BYTES = 256
         private const val DEFAULT_LIST_LIMIT = 20
         private const val MAX_LIST_LIMIT = 50
+        private const val DEFAULT_PERF_SUMMARY_COUNT = 60
         private const val MAX_SESSIONS = 8
         private const val MAX_CACHED_RESPONSES = 16
         private const val PENDING_TTL_MS = 90_000L

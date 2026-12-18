@@ -44,6 +44,9 @@ export interface DebugStatus {
   storedEventCount: number | null;
   droppedEventCount: number | null;
   crashCount: number | null;
+  /** Stage 6 counts. Null when the phone does not report them. */
+  freezeCount: number | null;
+  networkFailureCount: number | null;
   approvedAppCount: number | null;
   pendingAppCount: number | null;
   newestReceiveSequence: number | null;
@@ -107,6 +110,50 @@ export interface GetLatestCrashResult {
   [key: string]: unknown;
 }
 
+export interface GetLatestFreezeResult {
+  requestId: string;
+  ok: true;
+  operation: 'get_latest_freeze';
+  event: DebugEventRecord | null;
+  [key: string]: unknown;
+}
+
+export interface GetPerfSummaryParams {
+  packageName?: string;
+  /** How many recent samples the phone aggregates. */
+  count?: number;
+}
+
+/**
+ * Perf summary reply, kept loose on purpose. The phone computes the newest
+ * sample plus heap and CPU min, max and average over recent samples. A
+ * latest sample record, when present, is validated like any other event
+ * record, and the stats fields pass through as the phone sent them.
+ */
+export interface GetPerfSummaryResult {
+  requestId: string;
+  ok: true;
+  operation: 'get_perf_summary';
+  [key: string]: unknown;
+}
+
+export interface ListNetworkFailuresParams {
+  packageName?: string;
+  /** Most failed or slow events to return, newest first. Default 20. */
+  limit?: number;
+}
+
+export interface ListNetworkFailuresResult {
+  ok: true;
+  operation: 'list_network_failures';
+  /** Failed or slow NETWORK events, newest first. */
+  events: DebugEventRecord[];
+  /** How many NETWORK events were scanned in the recent window. */
+  scannedNetworkEventCount: number;
+  slowThresholdMs: number;
+  note: string;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -129,6 +176,10 @@ function normalizeStatus(data: any): DebugStatus {
     storedEventCount: countOrNull(data.storedEventCount),
     droppedEventCount: countOrNull(data.droppedEventCount),
     crashCount: countOrNull(data.crashCount),
+    freezeCount: countOrNull(data.freezeCount ?? data.freezeEventCount),
+    networkFailureCount: countOrNull(
+      data.networkFailureCount ?? data.networkFailures ?? data.networkFailureEventCount
+    ),
     approvedAppCount: countOrNull(data.approvedAppCount),
     pendingAppCount: countOrNull(data.pendingAppCount),
     newestReceiveSequence: countOrNull(data.newestReceiveSequence),
@@ -178,6 +229,146 @@ function cleanListParams(params: ListEventsParams): Record<string, unknown> {
     clean.type = params.type;
   }
   return clean;
+}
+
+export function cleanPackageParams(packageName?: string): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  if (packageName !== undefined) {
+    if (typeof packageName !== 'string' || !packageName) throw new Error('packageName must not be empty.');
+    clean.packageName = packageName;
+  }
+  return clean;
+}
+
+export function cleanPerfSummaryParams(params: GetPerfSummaryParams = {}): Record<string, unknown> {
+  const clean = cleanPackageParams(params.packageName);
+  if (params.count !== undefined) {
+    if (!Number.isSafeInteger(params.count) || params.count < 1) {
+      throw new Error('count must be a whole number of 1 or more.');
+    }
+    clean.count = params.count;
+  }
+  return clean;
+}
+
+function normalizeLatestEventResult(data: any, label: string): any {
+  if (!('event' in data)) throw new Error('Unexpected debug ' + label + ' response from the phone.');
+  return {
+    ...data,
+    event: data.event === null ? null : validateEventRecord(data.event),
+  };
+}
+
+function normalizePerfSummaryResult(data: any): GetPerfSummaryResult {
+  const result = { ...data } as GetPerfSummaryResult;
+  for (const key of ['latestSample', 'latest', 'event', 'sample', 'newestSample']) {
+    const value = (data as any)[key];
+    if (value && typeof value === 'object' && !Array.isArray(value) && 'receiveSequence' in value) {
+      result[key] = validateEventRecord(value);
+    }
+  }
+  const summary = (data as any).summary;
+  if (summary && typeof summary === 'object' && !Array.isArray(summary)) {
+    const cleanSummary = { ...summary };
+    for (const key of ['latestSample', 'latest', 'event', 'sample', 'newestSample']) {
+      const value = summary[key];
+      if (value && typeof value === 'object' && !Array.isArray(value) && 'receiveSequence' in value) {
+        cleanSummary[key] = validateEventRecord(value);
+      }
+    }
+    result.summary = cleanSummary;
+  }
+  return result;
+}
+
+/**
+ * Stage 6 network failure rules, shared with the desktop workspace.
+ * Payload assumptions: method, host, path, statusCode [status],
+ * durationMs, failureType [errorType, error]. A failure is a failure
+ * type, status 0 (no response), or status 400 and above. Slow is a
+ * duration at or above SLOW_NETWORK_MS, counted even when it succeeded.
+ */
+export const SLOW_NETWORK_MS = 3000;
+export const DEFAULT_NETWORK_FAILURE_LIMIT = 20;
+
+function payloadNumber(payload: Record<string, unknown>, keys: string[]): number | null {
+  for (const key of keys) {
+    const value = payload[key];
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) {
+      return Number(value);
+    }
+  }
+  return null;
+}
+
+function payloadString(payload: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = payload[key];
+    if (typeof value === 'string' && value) return value;
+  }
+  return '';
+}
+
+export function isNetworkFailure(record: DebugEventRecord): boolean {
+  if (record.event.type !== 'NETWORK') return false;
+  const payload = record.event.payload;
+  if (payloadString(payload, ['failureType', 'errorType', 'error'])) return true;
+  const status = payloadNumber(payload, ['statusCode', 'status']);
+  return status !== null && (status === 0 || status >= 400);
+}
+
+export function isNetworkSlow(record: DebugEventRecord): boolean {
+  if (record.event.type !== 'NETWORK') return false;
+  const duration = payloadNumber(record.event.payload, ['durationMs', 'durationMillis']);
+  return duration !== null && duration >= SLOW_NETWORK_MS;
+}
+
+export function isNetworkFailureOrSlow(record: DebugEventRecord): boolean {
+  return isNetworkFailure(record) || isNetworkSlow(record);
+}
+
+/** Failed or slow events from a scanned list, newest first, capped. */
+export function filterNetworkFailures(
+  events: DebugEventRecord[],
+  limit: number = DEFAULT_NETWORK_FAILURE_LIMIT,
+): DebugEventRecord[] {
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error('limit must be a whole number of 1 or more.');
+  }
+  return events
+    .filter(isNetworkFailureOrSlow)
+    .sort((a, b) => b.receiveSequence - a.receiveSequence)
+    .slice(0, limit);
+}
+
+/**
+ * First list_events request for a network failure scan. The scan covers a
+ * recent window ending at the newest stored event, sized from the limit
+ * so sparse failures still surface, capped so one tool call stays cheap.
+ */
+export function networkFailureScanWindow(limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error('limit must be a whole number of 1 or more.');
+  }
+  return Math.min(1000, Math.max(200, limit * 25));
+}
+
+export function networkFailuresListParams(
+  params: ListNetworkFailuresParams,
+  newestReceiveSequence: number | null,
+): ListEventsParams {
+  const limit = params.limit ?? DEFAULT_NETWORK_FAILURE_LIMIT;
+  const window = networkFailureScanWindow(limit);
+  const clean = cleanPackageParams(params.packageName);
+  return {
+    afterSequence: newestReceiveSequence === null
+      ? 0
+      : Math.max(0, newestReceiveSequence - window),
+    limit: 100,
+    ...(clean.packageName ? { packageName: clean.packageName as string } : {}),
+    type: 'NETWORK',
+  };
 }
 
 function normalizeListResult(data: any): ListEventsResult {
@@ -605,17 +796,79 @@ export class DebugChannelClient {
   }
 
   async getLatestCrash(target: DebugTarget, packageName?: string): Promise<GetLatestCrashResult> {
-    const params: Record<string, unknown> = {};
-    if (packageName !== undefined) {
-      if (typeof packageName !== 'string' || !packageName) throw new Error('packageName must not be empty.');
-      params.packageName = packageName;
+    return this.request(
+      target,
+      'get_latest_crash',
+      cleanPackageParams(packageName),
+      data => normalizeLatestEventResult(data, 'crash') as GetLatestCrashResult,
+    );
+  }
+
+  /** Stage 6. Older phones refuse this operation with their own error. */
+  async getLatestFreeze(target: DebugTarget, packageName?: string): Promise<GetLatestFreezeResult> {
+    return this.request(
+      target,
+      'get_latest_freeze',
+      cleanPackageParams(packageName),
+      data => normalizeLatestEventResult(data, 'freeze') as GetLatestFreezeResult,
+    );
+  }
+
+  /** Stage 6. Older phones refuse this operation with their own error. */
+  async getPerfSummary(
+    target: DebugTarget,
+    params: GetPerfSummaryParams = {},
+  ): Promise<GetPerfSummaryResult> {
+    return this.request(
+      target,
+      'get_perf_summary',
+      cleanPerfSummaryParams(params),
+      normalizePerfSummaryResult,
+    );
+  }
+
+  /**
+   * Recent failed or slow NETWORK events. There is no channel operation
+   * for this in the stage 6 design, so it scans a recent window through
+   * list_events with type NETWORK and filters here. Failure means a
+   * failure type, status 0, or status 400 and above. Slow means a
+   * duration at or above SLOW_NETWORK_MS.
+   */
+  async listNetworkFailures(
+    target: DebugTarget,
+    params: ListNetworkFailuresParams = {},
+  ): Promise<ListNetworkFailuresResult> {
+    const limit = params.limit ?? DEFAULT_NETWORK_FAILURE_LIMIT;
+    // Validate before any phone request.
+    networkFailureScanWindow(limit);
+    cleanPackageParams(params.packageName);
+    const status = await this.getStatus(target);
+    let pageParams = networkFailuresListParams(params, status.newestReceiveSequence);
+    const scanned: DebugEventRecord[] = [];
+    const seen = new Set<number>();
+    for (let page = 0; page < 20; page++) {
+      const result = await this.listEvents(target, pageParams);
+      for (const record of result.events) {
+        if (!seen.has(record.receiveSequence)) {
+          seen.add(record.receiveSequence);
+          scanned.push(record);
+        }
+      }
+      if (!result.hasMore || result.nextCursor === null ||
+          result.nextCursor <= (pageParams.afterSequence ?? 0)) {
+        break;
+      }
+      pageParams = { ...pageParams, afterSequence: result.nextCursor };
     }
-    return this.request(target, 'get_latest_crash', params, data => {
-      if (!('event' in data)) throw new Error('Unexpected debug crash response from the phone.');
-      return {
-        ...data,
-        event: data.event === null ? null : validateEventRecord(data.event),
-      } as GetLatestCrashResult;
-    });
+    return {
+      ok: true,
+      operation: 'list_network_failures',
+      events: filterNetworkFailures(scanned, limit),
+      scannedNetworkEventCount: scanned.length,
+      slowThresholdMs: SLOW_NETWORK_MS,
+      note: 'Failed means a failure type, status 0, or status 400 and above. ' +
+        'Slow means durationMs at or above ' + SLOW_NETWORK_MS + '. ' +
+        'Scanned the most recent stored events window through list_events.',
+    };
   }
 }

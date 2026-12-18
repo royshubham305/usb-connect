@@ -120,12 +120,6 @@ internal class EventStore(
         }
     }
 
-    private fun dropRank(type: String): Int = when (type) {
-        DebugEvent.TYPE_LOG, DebugEvent.TYPE_HELLO -> 0
-        DebugEvent.TYPE_HANDLED_ERROR -> 1
-        DebugEvent.TYPE_CRASH -> 2
-        else -> 1
-    }
 
     internal fun truncate(event: DebugEvent): DebugEvent {
         if (event.toJson().toByteArray(Charsets.UTF_8).size <= maxEventBytes) return event
@@ -217,6 +211,21 @@ internal class EventStore(
     }
 
     companion object {
+        /**
+         * Drop order when the store fills. Lower drops first.
+         * Perf samples and frame summaries go first, then logs, hello and
+         * lifecycle context, then handled errors, then freeze and network
+         * records, and crashes are kept longest.
+         */
+        internal fun dropRank(type: String): Int = when (type) {
+            DebugEvent.TYPE_PERF_SAMPLE, DebugEvent.TYPE_FRAME -> 0
+            DebugEvent.TYPE_LOG, DebugEvent.TYPE_HELLO, DebugEvent.TYPE_LIFECYCLE -> 1
+            DebugEvent.TYPE_HANDLED_ERROR -> 2
+            DebugEvent.TYPE_FREEZE, DebugEvent.TYPE_NETWORK -> 3
+            DebugEvent.TYPE_CRASH -> 4
+            else -> 2
+        }
+
         const val DEFAULT_MAX_BYTES: Long = 10L * 1024L * 1024L
         const val DEFAULT_MAX_EVENT_BYTES: Int = 64 * 1024
         const val TRUNCATION_MARKER: String = " [truncated by DroidBridge]"

@@ -1,6 +1,7 @@
 package com.droidbridge.companion.debug
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -25,6 +26,8 @@ data class StoredRelayEvent(
 data class RelayPackageStats(
     val eventCount: Int,
     val crashCount: Int,
+    val freezeCount: Int,
+    val networkFailureCount: Int,
     val lastReceivedAt: Long
 )
 
@@ -33,6 +36,8 @@ data class RelayStoreStats(
     val droppedCount: Long,
     val rejectedCount: Long,
     val crashCount: Int,
+    val freezeCount: Int,
+    val networkFailureCount: Int,
     val newestReceiveSequence: Long,
     val perPackage: Map<String, RelayPackageStats>
 )
@@ -48,8 +53,10 @@ data class RelaySubmitOutcome(
  * Companion side store for relayed debug events.
  * One encrypted file per event under a folder per package. AES 256 GCM with
  * a key supplied by the caller, Android Keystore on the phone and a plain
- * key in unit tests. Bounds drop oldest log events first, then handled
- * errors, crashes last. Every drop and every malformed event is counted.
+ * key in unit tests. Bounds drop perf samples and frame summaries
+ * first, then logs, hello and lifecycle events, then handled errors,
+ * then freezes and network events, crashes last. Every drop and every
+ * malformed event is counted.
  */
 internal class RelayEventStore(
     private val dir: File,
@@ -65,7 +72,10 @@ internal class RelayEventStore(
         val eventId: String,
         val receivedAt: Long,
         val file: File,
-        val sizeBytes: Long
+        val sizeBytes: Long,
+        // NETWORK events only. Read from the payload once, at submit time
+        // or at load after a restart, so stats never decrypts per call.
+        val networkFailure: Boolean = false
     )
 
     private val metas = LinkedHashMap<String, Meta>() // eventId to meta
@@ -107,7 +117,8 @@ internal class RelayEventStore(
                 eventId = parsed.eventId,
                 receivedAt = receivedAt,
                 file = file,
-                sizeBytes = encrypted.size.toLong()
+                sizeBytes = encrypted.size.toLong(),
+                networkFailure = parsed.networkFailure
             )
             accepted.add(parsed.eventId)
         }
@@ -150,13 +161,42 @@ internal class RelayEventStore(
     }
 
     @Synchronized
-    fun latestCrash(packageName: String? = null): StoredRelayEvent? {
+    fun latestCrash(packageName: String? = null): StoredRelayEvent? =
+        latestOfType(TYPE_CRASH, packageName)
+
+    @Synchronized
+    fun latestFreeze(packageName: String? = null): StoredRelayEvent? =
+        latestOfType(TYPE_FREEZE, packageName)
+
+    private fun latestOfType(type: String, packageName: String?): StoredRelayEvent? {
         ensureLoaded()
         val meta = metas.values
-            .filter { it.type == TYPE_CRASH }
+            .filter { it.type == type }
             .filter { packageName == null || it.packageName == packageName }
             .maxByOrNull { it.receiveSequence } ?: return null
         return readEvent(meta)
+    }
+
+    /**
+     * The newest [count] PERF_SAMPLE events, oldest of the window first
+     * so the last entry is the latest sample. Count is capped at
+     * [MAX_PERF_SUMMARY_SAMPLES] here as well as in the channel.
+     */
+    @Synchronized
+    fun perfSamples(packageName: String? = null, count: Int): List<StoredRelayEvent> {
+        ensureLoaded()
+        val wanted = count.coerceIn(0, MAX_PERF_SUMMARY_SAMPLES)
+        if (wanted == 0) return emptyList()
+        val newestFirst = metas.values
+            .filter { it.type == TYPE_PERF_SAMPLE }
+            .filter { packageName == null || it.packageName == packageName }
+            .sortedByDescending { it.receiveSequence }
+        val picked = mutableListOf<StoredRelayEvent>()
+        for (meta in newestFirst) {
+            if (picked.size >= wanted) break
+            readEvent(meta)?.let { picked.add(it) }
+        }
+        return picked.reversed()
     }
 
     @Synchronized
@@ -166,6 +206,8 @@ internal class RelayEventStore(
             RelayPackageStats(
                 eventCount = list.size,
                 crashCount = list.count { it.type == TYPE_CRASH },
+                freezeCount = list.count { it.type == TYPE_FREEZE },
+                networkFailureCount = list.count { it.networkFailure },
                 lastReceivedAt = list.maxOf { it.receivedAt }
             )
         }
@@ -174,6 +216,8 @@ internal class RelayEventStore(
             droppedCount = droppedCount,
             rejectedCount = rejectedCount,
             crashCount = metas.values.count { it.type == TYPE_CRASH },
+            freezeCount = metas.values.count { it.type == TYPE_FREEZE },
+            networkFailureCount = metas.values.count { it.networkFailure },
             newestReceiveSequence = metas.values.maxOfOrNull { it.receiveSequence } ?: 0L,
             perPackage = perPackage
         )
@@ -221,11 +265,16 @@ internal class RelayEventStore(
         }
     }
 
+    // Lower drops first. Perf samples and frame summaries are the most
+    // replaceable, crashes are kept longest. Lifecycle events sit with
+    // logs and hello, small context that is cheap to lose.
     private fun dropRank(type: String): Int = when (type) {
-        TYPE_LOG, TYPE_HELLO -> 0
-        TYPE_HANDLED_ERROR -> 1
-        TYPE_CRASH -> 2
-        else -> 1
+        TYPE_PERF_SAMPLE, TYPE_FRAME -> 0
+        TYPE_LOG, TYPE_HELLO, TYPE_LIFECYCLE -> 1
+        TYPE_HANDLED_ERROR -> 2
+        TYPE_FREEZE, TYPE_NETWORK -> 3
+        TYPE_CRASH -> 4
+        else -> 2
     }
 
     private fun readEvent(meta: Meta): StoredRelayEvent? {
@@ -289,6 +338,14 @@ internal class RelayEventStore(
                 metas[meta.eventId] = meta
             }
         }
+        // The file name carries the type but not the payload, so network
+        // failure flags are read back from the stored events once here.
+        for (meta in metas.values.filter { it.type == TYPE_NETWORK }) {
+            val failure = readEvent(meta)?.let {
+                NetworkFailure.isFailureEvent(it.eventJson)
+            } ?: false
+            if (failure) metas[meta.eventId] = meta.copy(networkFailure = true)
+        }
         val maxExisting = metas.values.maxOfOrNull { it.receiveSequence } ?: 0L
         if (nextReceiveSequence <= maxExisting) nextReceiveSequence = maxExisting + 1
         if (nextReceiveSequence < 1) nextReceiveSequence = 1
@@ -346,7 +403,11 @@ internal class RelayEventStore(
         )
     }
 
-    internal data class ParsedEvent(val eventId: String, val type: String)
+    internal data class ParsedEvent(
+        val eventId: String,
+        val type: String,
+        val networkFailure: Boolean = false
+    )
 
     companion object {
         const val MAX_TOTAL_BYTES: Long = 25L * 1024L * 1024L
@@ -358,7 +419,17 @@ internal class RelayEventStore(
         const val TYPE_LOG = "LOG"
         const val TYPE_CRASH = "CRASH"
         const val TYPE_HANDLED_ERROR = "HANDLED_ERROR"
-        val EVENT_TYPES = setOf(TYPE_HELLO, TYPE_LOG, TYPE_CRASH, TYPE_HANDLED_ERROR)
+        const val TYPE_PERF_SAMPLE = "PERF_SAMPLE"
+        const val TYPE_FREEZE = "FREEZE"
+        const val TYPE_FRAME = "FRAME"
+        const val TYPE_LIFECYCLE = "LIFECYCLE"
+        const val TYPE_NETWORK = "NETWORK"
+        val EVENT_TYPES = setOf(
+            TYPE_HELLO, TYPE_LOG, TYPE_CRASH, TYPE_HANDLED_ERROR,
+            TYPE_PERF_SAMPLE, TYPE_FREEZE, TYPE_FRAME, TYPE_LIFECYCLE,
+            TYPE_NETWORK
+        )
+        const val MAX_PERF_SUMMARY_SAMPLES: Int = 240
 
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_BYTES = 12
@@ -391,7 +462,9 @@ internal class RelayEventStore(
             val timestamp = root["timestamp"]?.jsonPrimitive?.longOrNull ?: return null
             if (timestamp < EARLIEST_TIMESTAMP) return null
             if (timestamp > now + FUTURE_TOLERANCE_MS) return null
-            return ParsedEvent(eventId, type)
+            val networkFailure = type == TYPE_NETWORK &&
+                NetworkFailure.isFailure((root["payload"] as? JsonObject) ?: root)
+            return ParsedEvent(eventId, type, networkFailure)
         }
 
         internal fun extractEventId(eventJson: String): String? = try {
