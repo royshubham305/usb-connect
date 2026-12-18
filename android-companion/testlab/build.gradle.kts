@@ -11,8 +11,8 @@ android {
         applicationId = "com.droidbridge.testlab"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.3.0-alpha.5"
+        versionCode = 7
+        versionName = "0.3.0-alpha.6"
     }
 
     buildTypes {

@@ -1,0 +1,11 @@
+# JitPack builds the debug SDK from the GitHub tag and serves it as
+# com.github.royshubham305.usb-connect:droidbridge-debug:<tag version>
+# Only the debug module is built and published, nothing else in the
+# repo. The public coordinate is not proven until a clean outside
+# build resolves it after the tag exists.
+jdk:
+  - openjdk17
+before_install:
+  - echo "sdk.dir=$ANDROID_HOME" > android-companion/local.properties
+install:
+  - bash android-companion/gradlew -p android-companion :debug:publishToMavenLocal -x test

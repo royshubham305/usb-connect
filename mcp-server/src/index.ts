@@ -212,7 +212,7 @@ async function launchApp(packageName: string) {
   };
 }
 
-const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.5' });
+const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.6' });
 
 function ok(data: any) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };

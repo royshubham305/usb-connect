@@ -24,7 +24,7 @@ import kotlin.system.exitProcess
  */
 object DroidBridge {
 
-    const val SDK_VERSION = "0.3.0-alpha.5"
+    val SDK_VERSION: String = BuildConfig.SDK_VERSION
     const val PROTOCOL_VERSION = "1.0"
 
     const val RELAY_COMPANION_MISSING = RelayEngine.STATE_COMPANION_MISSING
