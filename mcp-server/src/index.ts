@@ -212,7 +212,7 @@ async function launchApp(packageName: string) {
   };
 }
 
-const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.6' });
+const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.7' });
 
 function ok(data: any) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
@@ -294,13 +294,13 @@ server.tool('install_apk', 'Install a previously uploaded APK on the connected A
   try { return ok(await installApk(apkId)); } catch (e: any) { return err(e); }
 });
 
-server.tool('launch_app', 'Launch an installed app by package name through its launcher activity. Requires pairing. Works with the DroidBridge Test variant too, no accessibility service needed. Returns newestReceiveSequence, the marker at launch. Record the marker before the test and wait only for events after it, so an old crash never counts as a new failure. A crash saved by the SDK is delivered on next launch, so relaunch with this tool, then wait_for_debug_event for CRASH after the marker to collect it.', {
+server.tool('launch_app', 'Launch an installed app by package name through its launcher activity. Requires pairing. No accessibility service is used anywhere in DroidBridge. Returns newestReceiveSequence, the marker at launch. Record the marker before the test and wait only for events after it, so an old crash never counts as a new failure. A crash saved by the SDK is delivered on next launch, so relaunch with this tool, then wait_for_debug_event for CRASH after the marker to collect it.', {
   packageName: z.string().regex(PACKAGE_NAME_PATTERN).describe('Android package name, for example com.example.app')
 }, async ({ packageName }) => {
   try { return ok(await launchApp(packageName)); } catch (e: any) { return err(e); }
 });
 
-server.tool('install_and_launch', 'Upload an APK, install it, then launch the app, in one call. Returns the upload result, install result, launch result and newestReceiveSequence, the fresh marker for waiting. Record the marker and wait only for events after it, so an old crash never counts as a new failure. Install needs the full DroidBridge companion. With the DroidBridge Test variant this fails plainly at install, and launch_app alone still works there. Android may still ask for install confirmation on the phone. If launch opened the old build, confirm the install on the phone, then call launch_app again for a fresh marker.', {
+server.tool('install_and_launch', 'Upload an APK, install it, then launch the app, in one call. Returns the upload result, install result, launch result and newestReceiveSequence, the fresh marker for waiting. Record the marker and wait only for events after it, so an old crash never counts as a new failure. The companion keeps the install packages permission for this, and Android may still ask for install confirmation on the phone. Android may still ask for install confirmation on the phone. If launch opened the old build, confirm the install on the phone, then call launch_app again for a fresh marker.', {
   apkPath: z.string().describe('Absolute path to APK on this machine'),
   packageName: z.string().regex(PACKAGE_NAME_PATTERN).describe('Android package name of the app in the APK, for example com.example.app')
 }, async ({ apkPath, packageName }) => {
@@ -320,8 +320,7 @@ server.tool('install_and_launch', 'Upload an APK, install it, then launch the ap
     } catch (e: any) {
       throw new Error(
         stage + ' failed: ' + (e?.message || String(e)) +
-        '. Install needs the full DroidBridge companion. With the DroidBridge Test variant ' +
-        'install is not available, but launch_app alone still works there.'
+        '. Check the companion is running and paired, and confirm any install prompt on the phone.'
       );
     }
     let launch: any;
@@ -360,27 +359,6 @@ server.tool('get_screenshot', 'Capture the latest screen frame as a JPEG (base64
     return ok({ ok: true, contentType, bytes: bytes.length, base64: bytes.toString('base64') });
   } catch (e: any) { return err(e); }
 });
-
-server.tool('tap', 'Tap the device screen. Use normalized nx,ny (0..1). Requires Accessibility service enabled on phone.', {
-  nx: z.number().min(0).max(1).optional().describe('Normalized X 0..1'),
-  ny: z.number().min(0).max(1).optional().describe('Normalized Y 0..1'),
-  x: z.number().optional().describe('Absolute X px'),
-  y: z.number().optional().describe('Absolute Y px')
-}, async (args) => { try { return ok(await apiPost('/input/tap', args, true)); } catch (e: any) { return err(e); } });
-
-server.tool('swipe', 'Swipe on device screen using normalized coords (0..1). Requires Accessibility service enabled.', {
-  nx1: z.number().min(0).max(1), ny1: z.number().min(0).max(1),
-  nx2: z.number().min(0).max(1), ny2: z.number().min(0).max(1),
-  durationMs: z.number().int().min(50).max(5000).optional()
-}, async (args) => { try { return ok(await apiPost('/input/swipe', args, true)); } catch (e: any) { return err(e); } });
-
-server.tool('input_key', 'Send global action (back, home, recents, notifications, quick_settings, lock). Requires Accessibility service.', {
-  action: z.enum(['back','home','recents','overview','notifications','quick_settings','lock'])
-}, async ({ action }) => { try { return ok(await apiPost('/input/key', { action }, true)); } catch (e: any) { return err(e); } });
-
-server.tool('input_text', 'Type text into the currently focused field. Requires Accessibility service and a focused editable field.', {
-  text: z.string()
-}, async ({ text }) => { try { return ok(await apiPost('/input/text', { text }, true)); } catch (e: any) { return err(e); } });
 
 async function debugTarget() {
   if (pending) throw new Error('Finish pairing on the phone before using device tools.');

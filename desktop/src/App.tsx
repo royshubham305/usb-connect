@@ -55,16 +55,12 @@ export default function App() {
   const [screenOn, setScreenOn] = useState(false);
   const [screenImg, setScreenImg] = useState<string | null>(null);
   const [screenError, setScreenError] = useState<string | null>(null);
-  const [controlEnabled, setControlEnabled] = useState(false);
-  const [inputStatus, setInputStatus] = useState<string>('unknown');
-  const [textToSend, setTextToSend] = useState('');
   const [setup, setSetup] = useState('');
   const setupRequest = useRef<AbortController | null>(null);
   const [key, setKey] = useState<CryptoKey | null | undefined>(undefined);
   const attempted = useRef(-1);
   const endpoint = useRef('');
   endpoint.current = host + ':' + port;
-  const pointerStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
 
   const appendLog = useCallback((line: string) => {
     const ts = new Date().toLocaleTimeString();
@@ -261,72 +257,6 @@ export default function App() {
     }
   }, [host, port, token, lastUpload, appendLog]);
 
-  const sendTap = useCallback(async (nx: number, ny: number) => {
-    if (!host || !token) return;
-    try {
-      await api.inputTap({ host, port, token, nx, ny });
-      appendLog(`Tap sent (${nx.toFixed(3)}, ${ny.toFixed(3)})`);
-    } catch (e: any) {
-      setMessage({ kind: 'err', text: `Tap failed: ${e?.message || e}` });
-    }
-  }, [host, port, token, appendLog]);
-
-  const sendSwipe = useCallback(async (nx1: number, ny1: number, nx2: number, ny2: number, durationMs: number) => {
-    if (!host || !token) return;
-    try {
-      await api.inputSwipe({ host, port, token, nx1, ny1, nx2, ny2, durationMs });
-      appendLog(`Swipe sent`);
-    } catch (e: any) {
-      setMessage({ kind: 'err', text: `Swipe failed: ${e?.message || e}` });
-    }
-  }, [host, port, token, appendLog]);
-
-  const sendKey = useCallback(async (action: string) => {
-    if (!host || !token) return;
-    try {
-      await api.inputKey({ host, port, token, action });
-      appendLog(`Key sent: ${action}`);
-    } catch (e: any) {
-      setMessage({ kind: 'err', text: `Key failed: ${e?.message || e}` });
-    }
-  }, [host, port, token, appendLog]);
-
-  const sendText = useCallback(async () => {
-    if (!host || !token) return;
-    if (!textToSend) return;
-    try {
-      await api.inputText({ host, port, token, text: textToSend });
-      appendLog(`Text sent (${textToSend.length} chars)`);
-      setTextToSend('');
-    } catch (e: any) {
-      setMessage({ kind: 'err', text: `Text failed: ${e?.message || e}` });
-    }
-  }, [host, port, token, textToSend, appendLog]);
-
-  const onScreenPointerDown = useCallback((e: React.PointerEvent<HTMLImageElement>) => {
-    if (!controlEnabled) return;
-    const rect = (e.currentTarget as HTMLImageElement).getBoundingClientRect();
-    pointerStartRef.current = { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height, t: Date.now() };
-  }, [controlEnabled]);
-
-  const onScreenPointerUp = useCallback(async (e: React.PointerEvent<HTMLImageElement>) => {
-    if (!controlEnabled) return;
-    const start = pointerStartRef.current;
-    pointerStartRef.current = null;
-    if (!start) return;
-    const rect = (e.currentTarget as HTMLImageElement).getBoundingClientRect();
-    const end = { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height, t: Date.now() };
-    const dx = end.x - start.x;
-    const dy = end.y - start.y;
-    const dist = Math.sqrt(dx * dx + dy * dy);
-    const dur = Math.max(80, end.t - start.t);
-    if (dist < 0.03) {
-      await sendTap(end.x, end.y);
-    } else {
-      await sendSwipe(start.x, start.y, end.x, end.y, Math.min(1200, Math.max(150, dur)));
-    }
-  }, [controlEnabled, sendTap, sendSwipe]);
-
   async function configureAutomatic(enable: boolean) {
     setBusy('setup');
     setMessage(null);
@@ -443,17 +373,6 @@ export default function App() {
   const connected = !!status?.ok;
   const paired = !!token && !!info;
 
-  const refreshInputStatus = useCallback(async () => {
-    if (!host || !token) return;
-    try {
-      const r = await api.inputStatus({ host, port, token });
-      setInputStatus(r?.accessibilityEnabled ? 'enabled' : 'disabled');
-    } catch {
-      setInputStatus('unknown');
-    }
-  }, [host, port, token]);
-
-  useEffect(() => { if (connected && paired) refreshInputStatus(); }, [connected, paired, refreshInputStatus]);
 
   const pages = [
     { name: 'File transfer', icon: ArrowRightLeft },
@@ -595,45 +514,30 @@ export default function App() {
           <DebugPage host={host} port={port} token={token} paired={paired} connected={connected} clientName={`windows-${navigator.platform || 'desktop'}`} onOpenConnection={() => setPage(1)} />
         </div>
         <section className="panel" hidden={page !== 3}>
-        <h2>Screen controls</h2>
+        <h2>Screen mirror</h2>
         <div className="muted small" style={{ marginBottom: 10 }}>
-          Tap <b>Start screen share</b> on Android. For remote control, enable DroidBridge in Settings → Accessibility.
+          Tap <b>Start screen share</b> on Android. Screen mirror is view only, there is no remote tap or text control.
         </div>
         <div className="row" style={{ marginBottom: 10 }}>
           <button onClick={() => setScreenOn(true)} disabled={!connected || !paired || screenOn}>Start screen view</button>
           <button className="secondary" onClick={() => { setScreenOn(false); setScreenImg(null); setScreenError(null); }} disabled={!screenOn}>Stop</button>
-          <button className="secondary" onClick={() => setControlEnabled(v => !v)} disabled={!connected || !paired}>
-            {controlEnabled ? 'Disable control' : 'Enable control'}
-          </button>
-          <button className="secondary" onClick={refreshInputStatus} disabled={!connected || !paired}>Check accessibility</button>
-          <span className="muted small">Input: {inputStatus}</span>
           {screenOn && <span className="muted small">{screenError ? `Status: ${screenError}` : 'Live stream'}</span>}
         </div>
         <div className="row" style={{ marginBottom: 10 }}>
-          <button className="secondary" onClick={() => sendKey('back')} disabled={!connected || !paired}>Back</button>
-          <button className="secondary" onClick={() => sendKey('home')} disabled={!connected || !paired}>Home</button>
-          <button className="secondary" onClick={() => sendKey('recents')} disabled={!connected || !paired}>Recents</button>
           <button className="secondary" onClick={async () => { try { await api.screenRestart({ host, port, token: token || '' }); setMessage({kind:'ok', text:'Screen capture restarted (use after rotation/landscape).'});} catch(e:any){ setMessage({kind:'err', text:`Restart failed: ${e?.message||e}`}); } }} disabled={!connected || !paired}>Reset rotation</button>
-          <input value={textToSend} onChange={(e) => setTextToSend(e.target.value)} placeholder="Type text to send" style={{ flex: 1, minWidth: 180 }} />
-          <button className="secondary" onClick={sendText} disabled={!connected || !paired || !textToSend}>Send text</button>
         </div>
         <div style={{ background: '#142443', border: '1px solid #162647', borderRadius: 10, minHeight: 240, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 8 }}>
           {screenImg ? (
             <img
               src={screenImg}
               alt="Phone screen"
-              style={{ maxWidth: '100%', maxHeight: 720, borderRadius: 6, cursor: controlEnabled ? 'crosshair' : 'default', touchAction: 'none' }}
-              onPointerDown={onScreenPointerDown}
-              onPointerUp={onScreenPointerUp}
+              style={{ maxWidth: '100%', maxHeight: 720, borderRadius: 6 }}
               onError={() => setScreenError('Stream disconnected / no frames. Make sure screen share is active on the phone.')}
               draggable={false}
             />
           ) : (
             <div className="muted">{screenOn ? 'Waiting for frames... (accept the screen-capture prompt on the phone)' : 'Screen preview stopped.'}</div>
           )}
-        </div>
-        <div className="muted small" style={{ marginTop: 8 }}>
-          Click to tap or drag to swipe on the live screen.
         </div>
         </section>
         <section className="panel" hidden={page !== 4}>

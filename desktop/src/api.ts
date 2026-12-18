@@ -141,32 +141,6 @@ export async function screenStatus(args: { host: string; port?: number; token: s
   return asJson<any>(res);
 }
 
-export async function inputStatus(args: { host: string; port?: number; token: string }): Promise<any> {
-  const params = new URLSearchParams({ host: args.host, port: String(args.port ?? 8765), token: args.token });
-  const res = await fetch(`/api/input/status?${params.toString()}`);
-  return asJson<any>(res);
-}
-
-export async function inputTap(args: { host: string; port?: number; token: string; nx: number; ny: number }): Promise<any> {
-  const res = await fetch('/api/input/tap', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
-  return asJson<any>(res);
-}
-
-export async function inputSwipe(args: { host: string; port?: number; token: string; nx1: number; ny1: number; nx2: number; ny2: number; durationMs?: number }): Promise<any> {
-  const res = await fetch('/api/input/swipe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
-  return asJson<any>(res);
-}
-
-export async function inputKey(args: { host: string; port?: number; token: string; action: string }): Promise<any> {
-  const res = await fetch('/api/input/key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
-  return asJson<any>(res);
-}
-
-export async function inputText(args: { host: string; port?: number; token: string; text: string }): Promise<any> {
-  const res = await fetch('/api/input/text', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
-  return asJson<any>(res);
-}
-
 export async function screenRestart(args: { host: string; port?: number; token: string }): Promise<any> {
   const res = await fetch('/api/screen/restart', {
     method: 'POST',

@@ -593,59 +593,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Phase 4: input (requires Accessibility service enabled on phone)
-    if (req.method === 'GET' && url.pathname === '/api/input/status') {
-      const host = String(url.searchParams.get('host') || '');
-      const port = Number(url.searchParams.get('port') || DEFAULT_PORT);
-      const token = String(url.searchParams.get('token') || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, ''));
-      if (!host || !token) return sendJson(res, 400, { ok: false, error: 'host and token are required' });
-      const r = await fetchWithTimeout(`http://${host}:${port}/input/status`, { headers: { 'Authorization': `Bearer ${token}` } }, 4000);
-      const data = await r.json().catch(() => ({}));
-      return sendJson(res, r.status, data);
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/input/tap') {
-      const body = await readBody(req);
-      const host = String(body.host || ''); const port = Number(body.port || DEFAULT_PORT);
-      const token = String(body.token || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, ''));
-      if (!host || !token) return sendJson(res, 400, { ok: false, error: 'host and token are required' });
-      const r = await fetchWithTimeout(`http://${host}:${port}/input/tap`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ nx: body.nx, ny: body.ny, x: body.x, y: body.y }) }, 5000);
-      const data = await r.json().catch(() => ({}));
-      return sendJson(res, r.status, data);
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/input/swipe') {
-      const body = await readBody(req);
-      const host = String(body.host || ''); const port = Number(body.port || DEFAULT_PORT);
-      const token = String(body.token || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, ''));
-      if (!host || !token) return sendJson(res, 400, { ok: false, error: 'host and token are required' });
-      const r = await fetchWithTimeout(`http://${host}:${port}/input/swipe`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ nx1: body.nx1, ny1: body.ny1, nx2: body.nx2, ny2: body.ny2, durationMs: body.durationMs }) }, 6000);
-      const data = await r.json().catch(() => ({}));
-      return sendJson(res, r.status, data);
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/input/key') {
-      const body = await readBody(req);
-      const host = String(body.host || ''); const port = Number(body.port || DEFAULT_PORT);
-      const token = String(body.token || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, ''));
-      if (!host || !token) return sendJson(res, 400, { ok: false, error: 'host and token are required' });
-      const r = await fetchWithTimeout(`http://${host}:${port}/input/key`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: body.action }) }, 5000);
-      const data = await r.json().catch(() => ({}));
-      return sendJson(res, r.status, data);
-    }
-
-    if (req.method === 'POST' && url.pathname === '/api/input/text') {
-      const body = await readBody(req);
-      const host = String(body.host || ''); const port = Number(body.port || DEFAULT_PORT);
-      const token = String(body.token || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, ''));
-      const text = String(body.text || '');
-      if (!host || !token) return sendJson(res, 400, { ok: false, error: 'host and token are required' });
-      const r = await fetchWithTimeout(`http://${host}:${port}/input/text`, { method: 'POST', headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }, 5000);
-      const data = await r.json().catch(() => ({}));
-      return sendJson(res, r.status, data);
-    }
-
-    // Static UI (built) or helpful message.
+   // Static UI (built) or helpful message.
     if (req.method === 'GET') return serveStatic(req, res);
     res.writeHead(404); res.end('Not found');
   } catch (e) {

@@ -9,7 +9,6 @@ import com.droidbridge.companion.install.ApkInstaller
 import com.droidbridge.companion.install.ApkMeta
 import com.droidbridge.companion.install.ApkStore
 import com.droidbridge.companion.pairing.PairingManager
-import com.droidbridge.companion.accessibility.BridgeAccessibilityService
 import com.droidbridge.companion.screen.ScreenCapture
 import com.droidbridge.companion.debug.DebugChannelException
 import com.droidbridge.companion.debug.DebugChannelManager
@@ -72,12 +71,6 @@ private data class ScreenStatusResponse(
 private data class RestartResponse(val ok: Boolean, val status: String, val mode: String)
 
 @Serializable
-private data class TapResponse(val ok: Boolean, val x: Float, val y: Float)
-
-@Serializable
-private data class KeyResponse(val ok: Boolean, val action: String)
-
-@Serializable
 data class StatusResponse(
     val ok: Boolean,
     val name: String,
@@ -126,23 +119,6 @@ data class InstallResponse(
     val message: String? = null
 )
 
-@Serializable
-data class TapRequest(val x: Float? = null, val y: Float? = null, val nx: Float? = null, val ny: Float? = null)
-
-@Serializable
-data class SwipeRequest(
-    val x1: Float? = null, val y1: Float? = null,
-    val x2: Float? = null, val y2: Float? = null,
-    val nx1: Float? = null, val ny1: Float? = null,
-    val nx2: Float? = null, val ny2: Float? = null,
-    val durationMs: Long = 300
-)
-
-@Serializable
-data class KeyRequest(val action: String)
-
-@Serializable
-data class TextRequest(val text: String)
 
 class BridgeServer(
     private val context: Context,
@@ -198,20 +174,6 @@ class BridgeServer(
         logs.add(0, line)
         while (logs.size > 200) logs.removeAt(logs.size - 1)
         onLog(line)
-    }
-
-    private fun resolvePoint(nx: Float?, ny: Float?, x: Float?, y: Float?): Pair<Float, Float>? {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
-        val metrics = android.util.DisplayMetrics()
-        @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(metrics)
-        val w = metrics.widthPixels.toFloat().coerceAtLeast(1f)
-        val h = metrics.heightPixels.toFloat().coerceAtLeast(1f)
-        return when {
-            nx != null && ny != null -> (nx.coerceIn(0f, 1f) * w) to (ny.coerceIn(0f, 1f) * h)
-            x != null && y != null -> x to y
-            else -> null
-        }
     }
 
     private suspend fun requireAuth(call: io.ktor.server.application.ApplicationCall): com.droidbridge.companion.pairing.Session? {
@@ -759,59 +721,6 @@ class BridgeServer(
             }
 
 
-            get("/input/status") {
-                val session = requireAuth(call) ?: return@get
-                call.respond(mapOf("ok" to true, "accessibilityEnabled" to BridgeAccessibilityService.isEnabled()))
-            }
-
-            post("/input/tap") {
-                val session = requireAuth(call) ?: return@post
-                val body = runCatching { Json.decodeFromString<TapRequest>(call.receiveText()) }.getOrElse { TapRequest() }
-                val svc = BridgeAccessibilityService.instance
-                    ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse(error = "Accessibility service not enabled. Enable DroidBridge in Android Accessibility settings."))
-                val point = resolvePoint(body.nx, body.ny, body.x, body.y)
-                    ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Provide nx,ny (0..1) or x,y coordinates. Start screen share for normalized coords."))
-                val ok = svc.tap(point.first, point.second)
-                log("Tap (${point.first.toInt()},${point.second.toInt()}) by ${session.clientName} ok=$ok")
-                call.respond(TapResponse(ok, point.first, point.second))
-            }
-
-            post("/input/swipe") {
-                val session = requireAuth(call) ?: return@post
-                val body = runCatching { Json.decodeFromString<SwipeRequest>(call.receiveText()) }.getOrElse { SwipeRequest() }
-                val svc = BridgeAccessibilityService.instance
-                    ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse(error = "Accessibility service not enabled. Enable DroidBridge in Android Accessibility settings."))
-                val p1 = resolvePoint(body.nx1, body.ny1, body.x1, body.y1)
-                val p2 = resolvePoint(body.nx2, body.ny2, body.x2, body.y2)
-                if (p1 == null || p2 == null) {
-                    return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Provide nx1,ny1,nx2,ny2 (0..1) or absolute coordinates."))
-                }
-                val ok = svc.swipe(p1.first, p1.second, p2.first, p2.second, body.durationMs)
-                log("Swipe (${p1.first.toInt()},${p1.second.toInt()})->(${p2.first.toInt()},${p2.second.toInt()}) by ${session.clientName} ok=$ok")
-                call.respond(mapOf("ok" to ok))
-            }
-
-            post("/input/key") {
-                val session = requireAuth(call) ?: return@post
-                val body = runCatching { Json.decodeFromString<KeyRequest>(call.receiveText()) }.getOrElse { KeyRequest(action = "") }
-                val svc = BridgeAccessibilityService.instance
-                    ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse(error = "Accessibility service not enabled. Enable DroidBridge in Android Accessibility settings."))
-                val ok = svc.globalActionByName(body.action)
-                log("Key ${body.action} by ${session.clientName} ok=$ok")
-                if (!ok) return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Unsupported or failed action: ${body.action}"))
-                call.respond(KeyResponse(true, body.action))
-            }
-
-            post("/input/text") {
-                val session = requireAuth(call) ?: return@post
-                val body = runCatching { Json.decodeFromString<TextRequest>(call.receiveText()) }.getOrElse { TextRequest(text = "") }
-                val svc = BridgeAccessibilityService.instance
-                    ?: return@post call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse(error = "Accessibility service not enabled. Enable DroidBridge in Android Accessibility settings."))
-                val ok = svc.inputText(body.text)
-                log("Text input (${body.text.length} chars) by ${session.clientName} ok=$ok")
-                if (!ok) return@post call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Could not set text. Focus an editable field on the phone first."))
-                call.respond(mapOf("ok" to true))
-            }
 
             get("/ping") {
                 call.respondText("pong", ContentType.Text.Plain)

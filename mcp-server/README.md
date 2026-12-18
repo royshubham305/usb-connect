@@ -14,13 +14,13 @@ Keep `~/.droidbridge-mcp.json` private. It contains a session token and, after a
 
 ## Tools
 
-26 tools in total.
+22 tools in total.
 
 Pairing and device: `pair`, `start_auto_pair`, `connection_status`, `list_devices`, `get_device_info`.
 
 Install and screen: `upload_apk`, `install_apk`, `launch_app`, `install_and_launch`, `get_screen_status`, `restart_screen_capture`, `get_screenshot`.
 
-Input: `tap`, `swipe`, `input_key`, `input_text`. These need the full companion accessibility service, so they do not work with the DroidBridge Test variant. `launch_app` works with the Test variant too, because launching needs no accessibility service and no install permission. Install needs the full companion.
+There are no tap, swipe, key or text input tools. Accessibility was removed fully in alpha 7, so the loop is install, launch, wait and read, plus screen mirror and screenshots. Drive the app by hand on the phone when a flow needs touches.
 
 Debug reads over the encrypted channel, automatic pairing required: `get_debug_status`, `get_latest_crash`, `list_debug_events`, `get_debug_event`, `get_latest_freeze`, `get_perf_summary`, `list_network_failures`, `wait_for_debug_event`, `get_debug_snapshot`, `list_recent_debug_events`.
 
@@ -31,7 +31,7 @@ Record the marker before the test, then wait only for events after it, so an old
 Copy paste prompt for an agent:
 
 ```text
-Install this APK, launch the app, wait for HELLO after the launch marker, tap through the main screen, wait up to 60 seconds for CRASH or FREEZE, then call get_debug_snapshot and show me the stack trace. After I approve the fix, reinstall, relaunch, and wait again. Report no crash in window only if HELLO arrived and no crash followed.
+Install this APK, launch the app, wait for HELLO after the launch marker, I will tap through the main screen on the phone, wait up to 60 seconds for CRASH or FREEZE, then call get_debug_snapshot and show me the stack trace. After I approve the fix, reinstall, relaunch, and wait again. Report no crash in window only if HELLO arrived and no crash followed.
 ```
 
 No crash in window is evidence, not proof a bug is fixed for good. A crash saved by the SDK is delivered on next launch, so after a crash, relaunch with `launch_app` and wait for CRASH after the new marker to collect it.
