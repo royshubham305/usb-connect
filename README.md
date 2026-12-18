@@ -45,9 +45,9 @@ There is no server in the middle. Nothing goes to the cloud. Both devices just n
 
 ## Install
 
-Downloads are on the GitHub releases page. The current prerelease is v0.3.0-alpha.1, with three files: `DroidBridge-0.3.0-alpha.1.exe` for Windows, `DroidBridge-companion-0.3.0-alpha.1.apk` for the phone, and `DroidBridge-TestLab-0.3.0-alpha.1.apk` for the crash capture sample. A `SHA256SUMS.txt` file lists checksums for all three.
+Downloads are on the GitHub releases page. The current prerelease is v0.3.0-alpha.3, with three files: `DroidBridge-0.3.0-alpha.3.exe` for Windows, `DroidBridge-companion-0.3.0-alpha.3.apk` for the phone, and `DroidBridge-TestLab-0.3.0-alpha.3.apk` for the crash capture sample. A `SHA256SUMS.txt` file lists checksums for all three.
 
-The EXE is not code signed yet, so Windows may warn about an unknown publisher. The APK files are debug signed. Google Play Protect may hard block installing the companion APK by tapping the file, because the companion declares an accessibility service and the install packages permission. If that happens, install it with Android Studio or ADB instead. Test Lab asks for neither of those things and installs normally.
+The EXE is not code signed yet, so Windows may warn about an unknown publisher. The APK files are debug signed with a new key in this prerelease. If installing over an older DroidBridge Test or Test Lab copy fails, uninstall the older copy first. Pairing, app approval and stored debug events reset when you do that. Google Play Protect may hard block installing the companion APK by tapping the file, because the companion declares an accessibility service and the install packages permission. If that happens, install it with Android Studio or ADB instead. That is the reliable route. Test Lab asks for neither of those things and installs normally.
 
 After updating, run automatic pairing setup again on the desktop app and on the MCP server. The debug channel needs a second stored key that older setups do not have.
 
@@ -60,7 +60,7 @@ Install the companion APK on your phone, from the prerelease download above or b
 Two Windows options:
 
 - **Installer.** Install `desktop\release\DroidBridge-Setup.msi` for your Windows account, then launch DroidBridge from Start. Uninstall later through Windows Settings, Apps. Your received files stay in Downloads.
-- **Portable.** Run `DroidBridge-0.3.0-alpha.1.exe`. No install needed.
+- **Portable.** Run `DroidBridge-0.3.0-alpha.3.exe`. No install needed.
 
 If an older copy is still running, exit it in Task Manager first, so it releases port 8787. The app window opens by itself at `http://127.0.0.1:8787`.
 
@@ -205,7 +205,7 @@ npm run build
 npm run build:exe
 ```
 
-The output is `desktop/release/DroidBridge.exe`. The versioned portable build takes its name from the version in `desktop/package.json`, for example `DroidBridge-0.3.0-alpha.1.exe`.
+The output is `desktop/release/DroidBridge.exe`. The versioned portable build takes its name from the version in `desktop/package.json`, for example `DroidBridge-0.3.0-alpha.3.exe`.
 
 ### Windows installer
 
@@ -251,7 +251,7 @@ So the rule is simple. Use your own phone hotspot, with a strong password, and d
 - This is a local hotspot tool only. There is no cloud relay. Both devices must be on the same hotspot network.
 - The desktop app is for Windows. The installer is per user, x64.
 - Automatic pairing needs the clocks on both devices to agree. Leave automatic date and time on.
-- The relay and the desktop Debug workspace are built in source at version 0.3.0-alpha.3. The relay path was proven on a real phone and PC, with a Test Lab crash read on the desktop over the phone hotspot. The alpha 3 workspace still needs its PC proof, and a few relay checks are still open, so no alpha 3 download is published yet. The downloads above are still alpha 1. A crash reaches the companion on the next app launch, not at the moment of the crash, and only after you approve the tested app in the companion. Clearing stored debug events stays on the phone.
+- This prerelease is version 0.3.0-alpha.3. The relay path was proven on a real phone and PC, with a Test Lab crash read on the desktop over the phone hotspot. The desktop Debug workspace still needs its PC proof run, and a few checks are still open: MCP latest crash read, duplicate send safety, revoke and approve again, companion restart persistence, and a hotspot packet capture. They are stated here plainly rather than claimed as done. A crash reaches the companion on the next app launch, not at the moment of the crash, and only after you approve the tested app in the companion. Clearing stored debug events stays on the phone.
 - The companion APK is debug signed, and Google Play Protect may hard block sideloading it. Android Studio or ADB install is the reliable route for now.
 - The Windows EXE is not code signed yet, so Windows may warn about an unknown publisher.
 
