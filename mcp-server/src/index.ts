@@ -1,4 +1,5 @@
 import { beginSetup, phoneCode, protect } from './pairing.js';
+import { DebugChannelClient } from './debugChannel.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -43,6 +44,7 @@ let pending = false;
 let setupError: string | undefined;
 let renewing: Promise<void> | undefined;
 let lastAttempt = -1;
+const debugClient = new DebugChannelClient('opencode-mcp');
 
 async function resolveHost() {
   if (cachedHost) {
@@ -76,6 +78,7 @@ async function pairAt(host: string, port: number, code: string, key: Buffer | nu
   PORT = port;
   cachedToken = data.token;
   setupKey = key;
+  debugClient.dropSession();
   setupError = undefined;
   return data.deviceName;
 }
@@ -137,7 +140,7 @@ async function apiGetBytes(p: string, auth = false): Promise<{ bytes: Buffer; co
   return { bytes: arr, contentType: res.headers.get('content-type') || 'application/octet-stream' };
 }
 
-const server = new McpServer({ name: 'droidbridge-mcp', version: '0.2.0' });
+const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.1' });
 
 function ok(data: any) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
@@ -176,6 +179,7 @@ server.tool('start_auto_pair', 'After the user opens Set up automatic pairing on
       PORT = port;
       cachedToken = null;
       setupKey = key;
+      debugClient.dropSession();
       lastAttempt = -1;
       await renew({host, port, status});
     }).catch(e => { setupError = e.message; }).finally(() => { pending = false; });
@@ -267,6 +271,20 @@ server.tool('input_key', 'Send global action (back, home, recents, notifications
 server.tool('input_text', 'Type text into the currently focused field. Requires Accessibility service and a focused editable field.', {
   text: z.string()
 }, async ({ text }) => { try { return ok(await apiPost('/input/text', { text }, true)); } catch (e: any) { return err(e); } });
+
+server.tool('get_debug_status', 'Check the encrypted debug channel status on the phone. Requires automatic pairing setup. Returns companion and debug protocol versions, session expiry, and the stored events note. Stored event counts are not available yet.', {}, async () => {
+  try {
+    if (pending) throw new Error('Finish pairing on the phone before using device tools.');
+    if (!setupKey || setupKey.length !== 20) {
+      throw new Error('Automatic pairing setup is required for the debug channel. A manual code is not enough. Run start_auto_pair first.');
+    }
+    const target = await resolveHost();
+    // Ensure the bearer token is valid first, renewing it through the existing flow if needed.
+    await jsonResponse(await request('/device/info', {}, true, 10000, target));
+    if (!cachedToken) throw new Error('Session missing or expired. Use start_auto_pair or pair.');
+    return ok(await debugClient.getStatus({ host: target.host, port: target.port, token: cachedToken, setupKey }));
+  } catch (e: any) { return err(e); }
+});
 
 async function main() {
   const transport = new StdioServerTransport();

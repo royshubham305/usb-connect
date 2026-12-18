@@ -236,6 +236,67 @@ async function readBody(req) {
   try { return JSON.parse(raw); } catch { return {}; }
 }
 
+// Debug proxy bodies are small JSON frames. readBody has no size limit, so
+// debug routes use this capped reader instead. Token and payload are never logged.
+const DEBUG_PROXY_PATHS = {
+  '/api/debug/handshake/start': '/debug/handshake/start',
+  '/api/debug/handshake/finish': '/debug/handshake/finish',
+  '/api/debug/request': '/debug/request'
+};
+
+async function readBodyLimited(req, limitBytes) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > limitBytes) throw new Error('Request body too large');
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8');
+  if (!raw) return {};
+  try { return JSON.parse(raw); } catch { return {}; }
+}
+
+async function debugProxy(req, res, phonePath) {
+  let body;
+  try {
+    body = await readBodyLimited(req, 512 * 1024);
+  } catch {
+    return sendJson(res, 413, { ok: false, error: 'Debug request too large' });
+  }
+  const host = typeof body.host === 'string' ? body.host : '';
+  const port = Number(body.port || DEFAULT_PORT);
+  const token = typeof body.token === 'string' ? body.token : '';
+  const payload = body.payload;
+  if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(host) || host.length > 253 || host.includes('..')) {
+    return sendJson(res, 400, { ok: false, error: 'Invalid host' });
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return sendJson(res, 400, { ok: false, error: 'Invalid port' });
+  }
+  if (!token || token.length > 4096) {
+    return sendJson(res, 400, { ok: false, error: 'host and token are required' });
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return sendJson(res, 400, { ok: false, error: 'Invalid debug payload' });
+  }
+  const payloadJson = JSON.stringify(payload);
+  if (payloadJson.length > 400 * 1024) {
+    return sendJson(res, 413, { ok: false, error: 'Debug request too large' });
+  }
+  const result = await fetchWithTimeout('http://' + host + ':' + port + phonePath, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+    body: payloadJson,
+    redirect: 'error'
+  }, 10000);
+  const data = await result.json().catch(() => null);
+  if (!data || typeof data !== 'object') {
+    return sendJson(res, 502, { ok: false, error: 'Invalid response from the phone. Update the phone app and try again.' });
+  }
+  return sendJson(res, result.status, data);
+}
+
 async function readBodyToFile(req, destPath, limitBytes = 2 * 1024 * 1024 * 1024) {
   // Stream to disk and compute sha256 on the fly to avoid holding 300MB+ in RAM.
   return await new Promise((resolve, reject) => {
@@ -374,6 +435,9 @@ const server = http.createServer(async (req, res) => {
       if (!host) return sendJson(res, 400, { error: 'host is required' });
       const status = await probeStatus(host, port);
       return sendJson(res, 200, { ok: !!status, status });
+    }
+    if (req.method === 'POST' && DEBUG_PROXY_PATHS[url.pathname]) {
+      return await debugProxy(req, res, DEBUG_PROXY_PATHS[url.pathname]);
     }
     if (req.method === 'POST' && ['/api/pair/setup/start', '/api/pair/setup/result'].includes(url.pathname)) {
       const { host, port = DEFAULT_PORT, value } = await readBody(req);

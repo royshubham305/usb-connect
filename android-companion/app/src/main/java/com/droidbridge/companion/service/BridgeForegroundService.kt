@@ -63,6 +63,7 @@ class BridgeForegroundService : Service() {
             val ok = if (::pairingManager.isInitialized) pairingManager.reset(secret, save) else save()
             if (ok) {
                 server?.files?.clear(reset = true)
+                server?.closeDebugSessions()
                 _lastPairedClient.value = null
             }
             return ok

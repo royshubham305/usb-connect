@@ -65,6 +65,7 @@ class PairingManager(
     private val persistStep: (Long) -> Boolean
 ) {
     internal val setup = PairingSetup()
+    @Volatile private var currentSecret = secret
     @Volatile private var totp = Totp(secret)
     private val sessions = ConcurrentHashMap<String, Session>()
     private var attempts = 0
@@ -104,6 +105,13 @@ class PairingManager(
         return session
     }
 
+    /**
+     * Raw pairing secret bytes for debug channel proofs.
+     * Callers must never log or send this value.
+     */
+    internal fun secretBytesForDebug(): ByteArray =
+        com.droidbridge.companion.debug.DebugCrypto.decodePairingSecret(currentSecret)
+
     fun validate(token: String?): Session? {
         if (token.isNullOrBlank()) return null
         return sessions[token]?.takeUnless { it.isExpired() }
@@ -113,6 +121,7 @@ class PairingManager(
     fun reset(secret: String, save: () -> Boolean): Boolean {
         if (!save()) return false
         setup.close()
+        currentSecret = secret
         totp = Totp(secret)
         usedStep = -1
         attempts = 0

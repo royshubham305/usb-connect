@@ -1,0 +1,240 @@
+package com.droidbridge.companion.debug
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.security.KeyPair
+
+class DebugChannelTest {
+
+    private val secret = ByteArray(20) { (it + 1).toByte() }
+
+    private fun hex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it) }
+
+    private class Client(
+        val keyPair: KeyPair = DebugCrypto.generateKeyPair(),
+        val nonce: ByteArray = DebugCrypto.randomBytes(32)
+    ) {
+        var sessionId: String = ""
+        var keys: DebugCrypto.SessionKeys? = null
+        var sequence: Long = 0
+    }
+
+    private fun openSession(
+        manager: DebugChannelManager,
+        clientName: String = "opencode-mcp",
+        secretBytes: ByteArray = secret
+    ): Client {
+        val client = Client()
+        val clientPublic = DebugCrypto.publicKeyBase64(client.keyPair)
+        val clientNonce = DebugCrypto.base64(client.nonce)
+        val started = manager.start(clientName, "1", clientPublic, clientNonce)
+        client.sessionId = started.sessionId
+        val transcript = DebugCrypto.transcript(
+            clientName = clientName,
+            clientPublicKey = clientPublic,
+            clientNonce = clientNonce,
+            phonePublicKey = started.publicKey,
+            phoneNonce = started.nonce,
+            sessionId = started.sessionId
+        )
+        assertTrue(
+            DebugCrypto.proofMatches(secretBytes, "phone", transcript, started.proof)
+        )
+        manager.finish(
+            sessionId = started.sessionId,
+            clientName = clientName,
+            proof = DebugCrypto.proof(secretBytes, "client", transcript)
+        )
+        val shared = DebugCrypto.sharedSecret(client.keyPair, started.publicKey)
+        client.keys = DebugCrypto.deriveSessionKeys(
+            sharedSecret = shared,
+            clientNonce = client.nonce,
+            phoneNonce = DebugCrypto.decodeBase64(started.nonce, 32),
+            sessionId = started.sessionId
+        )
+        shared.fill(0)
+        return client
+    }
+
+    private fun send(
+        manager: DebugChannelManager,
+        client: Client,
+        plaintext: String,
+        clientName: String = "opencode-mcp"
+    ): String {
+        val keys = client.keys ?: error("session not open")
+        client.sequence++
+        val ciphertext = DebugCrypto.encryptFrame(
+            key = keys.clientToPhone,
+            sessionId = client.sessionId,
+            direction = "client",
+            sequence = client.sequence,
+            plaintext = plaintext.toByteArray(Charsets.UTF_8)
+        )
+        val frame = manager.request(
+            sessionId = client.sessionId,
+            clientName = clientName,
+            sequence = client.sequence,
+            ciphertextBase64 = DebugCrypto.base64(ciphertext)
+        )
+        val response = DebugCrypto.decryptFrame(
+            key = keys.phoneToClient,
+            sessionId = client.sessionId,
+            direction = "phone",
+            sequence = frame.sequence,
+            ciphertextAndTag = DebugCrypto.decodeBase64(frame.ciphertext)
+        )
+        return response.toString(Charsets.UTF_8)
+    }
+
+    @Test
+    fun aesGcmFixedVector() {
+        val combined = DebugCrypto.aesGcmEncrypt(
+            key = ByteArray(32) { 7 },
+            nonce = ByteArray(12) { 3 },
+            aad = "session1|phone|1".toByteArray(Charsets.UTF_8),
+            plaintext = "hello crash".toByteArray(Charsets.UTF_8)
+        )
+        assertEquals(
+            "4d9bcf6f35083d301b332b674a5323808ddd349c487e97126737a1",
+            hex(combined)
+        )
+    }
+
+    @Test
+    fun hkdfSharedVector() {
+        val keys = DebugCrypto.deriveSessionKeys(
+            sharedSecret = ByteArray(32) { it.toByte() },
+            clientNonce = ByteArray(32) { 1 },
+            phoneNonce = ByteArray(32) { 2 },
+            sessionId = "session1"
+        )
+        assertEquals(
+            "3ad57dd27098543bbd0c606cb88f047e2680a339f980644ac504352511650138c" +
+                "69b5a6a9117cd9ad1618d81d4d17d0b0dd2c640f3b79cde638cd29485bd5603",
+            hex(keys.clientToPhone + keys.phoneToClient)
+        )
+        assertEquals("434c4e540000000000000001", hex(DebugCrypto.frameNonce("client", 1)))
+        assertEquals("50484f4e0000000000000002", hex(DebugCrypto.frameNonce("phone", 2)))
+    }
+
+    @Test
+    fun proofWrongSecretRejected() {
+        val transcript = DebugCrypto.transcript(
+            "opencode-mcp", "CLIENTKEY", "CLIENTNONCE", "PHONEKEY", "PHONENONCE", "session1"
+        )
+        val proof = DebugCrypto.proof(secret, "phone", transcript)
+        assertTrue(DebugCrypto.proofMatches(secret, "phone", transcript, proof))
+        assertTrue(!DebugCrypto.proofMatches(ByteArray(20) { 9 }, "phone", transcript, proof))
+        assertTrue(!DebugCrypto.proofMatches(secret, "client", transcript, proof))
+    }
+
+    @Test
+    fun handshakeAndGetStatus() {
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val client = openSession(manager)
+        val response = send(manager, client, """{"requestId":"r1","operation":"get_status"}""")
+        assertTrue(response.contains("\"ok\":true"))
+        assertTrue(response.contains("\"companionVersion\":\"0.3.0-alpha.1\""))
+        assertTrue(response.contains("\"storedEventCount\":null"))
+        assertTrue(response.contains("Not available until stage 4 relay."))
+        assertEquals(1, manager.activeSessionCount())
+    }
+
+    @Test
+    fun unknownOperationGetsEncryptedErrorAndSessionStays() {
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val client = openSession(manager)
+        val response = send(manager, client, """{"requestId":"r2","operation":"get_crashes"}""")
+        assertTrue(response.contains("\"ok\":false"))
+        assertTrue(response.contains("Unknown debug operation."))
+        assertEquals(1, manager.activeSessionCount())
+    }
+
+    @Test
+    fun duplicateRequestIdReturnsCachedResponse() {
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val client = openSession(manager)
+        val first = send(manager, client, """{"requestId":"same","operation":"get_status"}""")
+        val second = send(manager, client, """{"requestId":"same","operation":"get_status"}""")
+        assertEquals(first, second)
+    }
+
+    @Test
+    fun replaySequenceClosesSession() {
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val client = openSession(manager)
+        send(manager, client, """{"requestId":"r1","operation":"get_status"}""")
+        val keys = client.keys ?: error("session not open")
+        val ciphertext = DebugCrypto.encryptFrame(
+            keys.clientToPhone, client.sessionId, "client", 1,
+            """{"requestId":"r2","operation":"get_status"}""".toByteArray(Charsets.UTF_8)
+        )
+        try {
+            manager.request(client.sessionId, "opencode-mcp", 1, DebugCrypto.base64(ciphertext))
+            fail("replay should be rejected")
+        } catch (_: DebugChannelException) {
+        }
+        assertEquals(0, manager.activeSessionCount())
+    }
+
+    @Test
+    fun tamperClosesSession() {
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val client = openSession(manager)
+        val keys = client.keys ?: error("session not open")
+        val ciphertext = DebugCrypto.encryptFrame(
+            keys.clientToPhone, client.sessionId, "client", 1,
+            """{"requestId":"r1","operation":"get_status"}""".toByteArray(Charsets.UTF_8)
+        )
+        ciphertext[0] = (ciphertext[0].toInt() xor 1).toByte()
+        try {
+            manager.request(client.sessionId, "opencode-mcp", 1, DebugCrypto.base64(ciphertext))
+            fail("tamper should be rejected")
+        } catch (_: DebugChannelException) {
+        }
+        assertEquals(0, manager.activeSessionCount())
+    }
+
+    @Test
+    fun wrongFinishProofRemovesSession() {
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val client = Client()
+        val started = manager.start(
+            "opencode-mcp", "1",
+            DebugCrypto.publicKeyBase64(client.keyPair),
+            DebugCrypto.base64(client.nonce)
+        )
+        try {
+            manager.finish(started.sessionId, "opencode-mcp", DebugCrypto.base64(ByteArray(32)))
+            fail("wrong proof should be rejected")
+        } catch (_: DebugChannelException) {
+        }
+        assertEquals(0, manager.activeSessionCount())
+    }
+
+    @Test
+    fun expiryAndOneSessionPerClient() {
+        var clock = 1_000_000L
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, now = { clock })
+        val first = openSession(manager)
+        val second = openSession(manager)
+        assertEquals(1, manager.activeSessionCount())
+        // First session was replaced, so its frames are refused.
+        try {
+            send(manager, first, """{"requestId":"old","operation":"get_status"}""")
+            fail("replaced session should be rejected")
+        } catch (_: DebugChannelException) {
+        }
+        clock += 12L * 60L * 60L * 1000L + 1L
+        try {
+            send(manager, second, """{"requestId":"late","operation":"get_status"}""")
+            fail("expired session should be rejected")
+        } catch (_: DebugChannelException) {
+        }
+        assertEquals(0, manager.activeSessionCount())
+    }
+}

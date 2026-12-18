@@ -1,6 +1,6 @@
 export const stepNow = () => Math.floor(Date.now() / 30000);
 
-export async function importSetupKey(input: string) {
+function setupSecretBytes(input: string) {
   const key = input.replace(/[\s-]/g, '').toUpperCase();
   if (!/^[A-Z2-7]{32}$/.test(key)) throw new Error('Invalid setup response from the phone.');
   const bytes = new Uint8Array(20);
@@ -10,7 +10,27 @@ export async function importSetupKey(input: string) {
     const count = (i + 1) * 5;
     if (count % 8 < 5) bytes[Math.floor(count / 8) - 1] = bits >>> (count % 8);
   }
+  return bytes;
+}
+
+export async function importSetupKey(input: string) {
+  const bytes = setupSecretBytes(input);
   return crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+}
+
+/**
+ * Both keys come from the same 20 byte setup secret. The SHA-1 key makes the
+ * pairing codes. The SHA-256 key signs debug channel proofs. Both are non
+ * exportable, so the raw secret is never stored.
+ */
+export async function importSetupKeys(input: string) {
+  const bytes = setupSecretBytes(input);
+  const [codeKey, debugKey] = await Promise.all([
+    crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']),
+    crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  ]);
+  bytes.fill(0);
+  return { codeKey, debugKey };
 }
 
 export async function codeAt(key: CryptoKey, step: number) {
@@ -32,7 +52,7 @@ export async function matchesPhone(key: CryptoKey, proof: string | undefined, st
 }
 
 // IndexedDB persists the non-exportable CryptoKey for this browser profile.
-export function storedKey(value?: CryptoKey | null): Promise<CryptoKey | null> {
+export function storedKey(value?: CryptoKey | null, name: string = 'phone'): Promise<CryptoKey | null> {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open('droidbridge', 1);
     open.onupgradeneeded = () => open.result.createObjectStore('keys');
@@ -41,14 +61,18 @@ export function storedKey(value?: CryptoKey | null): Promise<CryptoKey | null> {
       const db = open.result;
       const tx = db.transaction('keys', value === undefined ? 'readonly' : 'readwrite');
       const store = tx.objectStore('keys');
-      const read = value === undefined ? store.get('phone') : null;
-      if (value === null) store.delete('phone');
-      else if (value) store.put(value, 'phone');
+      const read = value === undefined ? store.get(name) : null;
+      if (value === null) store.delete(name);
+      else if (value) store.put(value, name);
       tx.oncomplete = () => resolve(read?.result ?? value ?? null);
       tx.onabort = () => reject(tx.error);
       db.close();
     };
   });
+}
+
+export function storedDebugKey(value?: CryptoKey | null): Promise<CryptoKey | null> {
+  return storedKey(value, 'phoneDebug');
 }
 
 export async function requestSetup(host: string, port: number, showCode: (digits: string) => void, signal: AbortSignal) {
@@ -82,7 +106,7 @@ export async function requestSetup(host: string, port: number, showCode: (digits
     if (!result.encrypted) continue;
     const secret = /^setup:([A-Z2-7]{32})$/.exec(await decrypt(result.encrypted));
     if (!secret) throw new Error('Invalid setup response.');
-    return importSetupKey(secret[1]);
+    return importSetupKeys(secret[1]);
   }
   throw new Error('Setup expired. Try again.');
 }

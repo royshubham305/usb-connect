@@ -1,7 +1,8 @@
 import { ArrowRightLeft, Smartphone, Monitor, Package, Activity, Wifi, Battery, ChevronRight } from 'lucide-react';
 import { FileTransfer } from './FileTransfer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { codeAt, requestSetup, matchesPhone, stepNow, storedKey } from './pairing';
+import { codeAt, requestSetup, matchesPhone, stepNow, storedDebugKey, storedKey } from './pairing';
+import { DebugPanel } from './DebugPanel';
 import * as api from './api';
 import type { ApkUploadResult, DeviceInfo, DiscoveryResult, StatusResponse } from './types';
 
@@ -335,15 +336,16 @@ export default function App() {
       const next = enable ? await requestSetup(host, port, setSetup, controller.signal) : null;
       if (next) {
         const current = await api.probe(host, port);
-        if (!current || !await matchesPhone(next, current.phoneProof, stepNow())) {
+        if (!current || !await matchesPhone(next.codeKey, current.phoneProof, stepNow())) {
           throw new Error('Could not verify the phone. Check automatic time on both devices and try again.');
         }
         setStatus(current);
       }
       controller.signal.throwIfAborted();
-      await storedKey(next);
+      await storedKey(next?.codeKey ?? null);
+      await storedDebugKey(next?.debugKey ?? null);
       attempted.current = -1;
-      setKey(next);
+      setKey(next?.codeKey ?? null);
       setSetup('');
       if (!next) handleDisconnect();
       setMessage({ kind: 'ok', text: enable ? 'Automatic pairing enabled.' : 'Setup key and session removed from this PC.' });
@@ -588,6 +590,11 @@ export default function App() {
           )}
           </section>
         </div>
+        {paired && token && (
+          <div hidden={page !== 1}>
+            <DebugPanel host={host} port={port} token={token} clientName={`windows-${navigator.platform || 'desktop'}`} />
+          </div>
+        )}
         <section className="panel" hidden={page !== 2}>
         <h2>Screen controls</h2>
         <div className="muted small" style={{ marginBottom: 10 }}>

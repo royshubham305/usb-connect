@@ -9,6 +9,9 @@ import com.droidbridge.companion.install.ApkStore
 import com.droidbridge.companion.pairing.PairingManager
 import com.droidbridge.companion.accessibility.BridgeAccessibilityService
 import com.droidbridge.companion.screen.ScreenCapture
+import com.droidbridge.companion.debug.DebugChannelException
+import com.droidbridge.companion.debug.DebugChannelManager
+import com.droidbridge.companion.debug.DebugCrypto
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
@@ -34,6 +37,12 @@ import io.ktor.server.routing.routing
 import io.ktor.utils.io.jvm.javaio.copyTo
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -143,6 +152,14 @@ class BridgeServer(
     val logs = CopyOnWriteArrayList<String>()
     internal val files = FileTransfers(context)
     val apkStore = ApkStore(context)
+    private val debugChannel = DebugChannelManager(
+        secretBytes = { pairing.secretBytesForDebug() },
+        companionVersion = { BuildConfig.VERSION_NAME }
+    )
+
+    fun closeDebugSessions() {
+        debugChannel.closeAll()
+    }
 
     fun isRunning(): Boolean = running.get()
 
@@ -160,6 +177,7 @@ class BridgeServer(
     fun stop() {
         files.clear(reset = true)
         pairing.setup.close()
+        debugChannel.closeAll()
         try {
             engine?.stop(1000, 2000)
         } catch (_: Exception) {
@@ -196,6 +214,19 @@ class BridgeServer(
         val headerToken = auth.removePrefix("Bearer ").trim()
         val queryToken = call.request.queryParameters["token"]?.trim().orEmpty()
         val token = if (headerToken.isNotBlank()) headerToken else queryToken
+        val session = pairing.validate(token)
+        if (session == null) {
+            call.respond(HttpStatusCode.Unauthorized, ErrorResponse(error = "Unauthorized: pair first"))
+        }
+        return session
+    }
+
+    /** Debug routes accept the bearer token in the header only, never in the address. */
+    private suspend fun requireBearerHeader(
+        call: io.ktor.server.application.ApplicationCall
+    ): com.droidbridge.companion.pairing.Session? {
+        val auth = call.request.header("Authorization") ?: ""
+        val token = if (auth.startsWith("Bearer ")) auth.removePrefix("Bearer ").trim() else ""
         val session = pairing.validate(token)
         if (session == null) {
             call.respond(HttpStatusCode.Unauthorized, ErrorResponse(error = "Unauthorized: pair first"))
@@ -288,6 +319,111 @@ class BridgeServer(
                             deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
                         )
                     )
+                }
+            }
+
+            post("/debug/handshake/start") {
+                val session = requireBearerHeader(call) ?: return@post
+                val raw = call.receiveText()
+                if (raw.toByteArray(Charsets.UTF_8).size > 16 * 1024) {
+                    call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse(error = "Debug handshake is too large."))
+                    return@post
+                }
+                try {
+                    val body = Json.parseToJsonElement(raw).jsonObject
+                    val clientName = body["clientName"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (clientName != session.clientName) {
+                        throw DebugChannelException("Debug client does not match the paired client.")
+                    }
+                    val started = debugChannel.start(
+                        clientName = clientName,
+                        version = body["version"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        clientPublicKey = body["publicKey"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        clientNonceBase64 = body["nonce"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    )
+                    val response = buildJsonObject {
+                        put("ok", true)
+                        put("version", DebugCrypto.VERSION)
+                        put("sessionId", started.sessionId)
+                        put("publicKey", started.publicKey)
+                        put("nonce", started.nonce)
+                        put("proof", started.proof)
+                        put("expiresAt", started.expiresAt)
+                    }
+                    call.respondText(response.toString(), ContentType.Application.Json)
+                } catch (error: DebugChannelException) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = error.message ?: "Debug handshake was rejected."))
+                } catch (_: Exception) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Debug handshake was rejected."))
+                }
+            }
+
+            post("/debug/handshake/finish") {
+                val session = requireBearerHeader(call) ?: return@post
+                val raw = call.receiveText()
+                if (raw.toByteArray(Charsets.UTF_8).size > 16 * 1024) {
+                    call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse(error = "Debug handshake is too large."))
+                    return@post
+                }
+                try {
+                    val body = Json.parseToJsonElement(raw).jsonObject
+                    val sessionId = body["sessionId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val expiresAt = debugChannel.finish(
+                        sessionId = sessionId,
+                        clientName = session.clientName,
+                        proof = body["proof"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    )
+                    log("Debug session opened for ${session.clientName}")
+                    val response = buildJsonObject {
+                        put("ok", true)
+                        put("sessionId", sessionId)
+                        put("expiresAt", expiresAt)
+                    }
+                    call.respondText(response.toString(), ContentType.Application.Json)
+                } catch (error: DebugChannelException) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = error.message ?: "Debug handshake was rejected."))
+                } catch (_: Exception) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Debug handshake was rejected."))
+                }
+            }
+
+            post("/debug/request") {
+                val session = requireBearerHeader(call) ?: return@post
+                val raw = call.receiveText()
+                if (raw.toByteArray(Charsets.UTF_8).size > DebugChannelManager.MAX_FRAME_BYTES) {
+                    val sessionId = Regex("\"sessionId\"\\s*:\\s*\"([^\"]+)\"")
+                        .find(raw)?.groupValues?.getOrNull(1)
+                    if (!sessionId.isNullOrBlank()) debugChannel.closeSession(sessionId)
+                    call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse(error = "Debug frame is too large."))
+                    return@post
+                }
+                try {
+                    val body = Json.parseToJsonElement(raw).jsonObject
+                    val sessionId = body["sessionId"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val version = body["version"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (version != DebugCrypto.VERSION) {
+                        debugChannel.closeSession(sessionId)
+                        throw DebugChannelException("Unsupported debug protocol version.")
+                    }
+                    val sequence = body["sequence"]?.jsonPrimitive?.longOrNull
+                        ?: throw DebugChannelException("Debug frame was rejected.")
+                    val frame = debugChannel.request(
+                        sessionId = sessionId,
+                        clientName = session.clientName,
+                        sequence = sequence,
+                        ciphertextBase64 = body["ciphertext"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    )
+                    val response = buildJsonObject {
+                        put("version", DebugCrypto.VERSION)
+                        put("sessionId", frame.sessionId)
+                        put("sequence", frame.sequence)
+                        put("ciphertext", frame.ciphertext)
+                    }
+                    call.respondText(response.toString(), ContentType.Application.Json)
+                } catch (error: DebugChannelException) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = error.message ?: "Debug frame was rejected."))
+                } catch (_: Exception) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Debug frame was rejected."))
                 }
             }
 

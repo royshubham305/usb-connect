@@ -1,0 +1,225 @@
+package com.droidbridge.debug
+
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+
+/**
+ * Bounded file store for debug events.
+ * One JSON file per event, written to a temporary name and then renamed.
+ * Pure Java file logic so unit tests run on the JVM without Android.
+ */
+internal class EventStore(
+    private val dir: File,
+    private val maxBytes: Long = DEFAULT_MAX_BYTES,
+    private val maxEventBytes: Int = DEFAULT_MAX_EVENT_BYTES
+) {
+    private val lock = ReentrantLock()
+    private var nextSequence: Long = 1
+    private var dropped: Long = 0
+    private var stateLoaded = false
+
+    fun droppedCount(): Long {
+        lock.lock()
+        try {
+            ensureState()
+            return dropped
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /** Normal write path. Returns the stored event with its sequence filled in. */
+    fun write(event: DebugEvent): DebugEvent {
+        lock.lock()
+        try {
+            return writeLocked(event)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /**
+     * Crash write path. Waits only a short bounded time for the lock.
+     * If the lock is busy, writes the crash file directly with a time based
+     * name so the report is not lost while the process is dying.
+     */
+    fun writeCrash(event: DebugEvent): DebugEvent {
+        if (lock.tryLock(200, TimeUnit.MILLISECONDS)) {
+            try {
+                return writeLocked(event)
+            } finally {
+                lock.unlock()
+            }
+        }
+        val direct = truncate(event.copy(sequence = event.timestamp))
+        dir.mkdirs()
+        val target = File(dir, fileName(direct))
+        writeAtomically(target, direct.toJson())
+        return direct
+    }
+
+    fun list(): List<DebugEvent> {
+        lock.lock()
+        try {
+            ensureState()
+            return readAllLocked()
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /** Marks crash events from earlier sessions as recovered. Returns count changed. */
+    fun markRecovered(currentSessionId: String): Int {
+        lock.lock()
+        try {
+            ensureState()
+            var changed = 0
+            for (file in eventFiles()) {
+                val event = readEvent(file) ?: continue
+                if (event.type == DebugEvent.TYPE_CRASH &&
+                    event.sessionId != currentSessionId && !event.recovered
+                ) {
+                    writeAtomically(file, event.copy(recovered = true).toJson())
+                    changed++
+                }
+            }
+            return changed
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private fun writeLocked(event: DebugEvent): DebugEvent {
+        ensureState()
+        val stored = truncate(event.copy(sequence = nextSequence))
+        nextSequence++
+        persistState()
+        dir.mkdirs()
+        writeAtomically(File(dir, fileName(stored)), stored.toJson())
+        enforceBound(keepEventId = stored.eventId)
+        return stored
+    }
+
+    private fun enforceBound(keepEventId: String) {
+        while (true) {
+            val files = eventFiles()
+            val total = files.sumOf { it.length() }
+            if (total <= maxBytes) return
+            val events = files.mapNotNull { file -> readEvent(file)?.let { file to it } }
+            val victim = events
+                .filter { it.second.eventId != keepEventId }
+                .sortedWith(compareBy({ dropRank(it.second.type) }, { it.second.sequence }))
+                .firstOrNull() ?: return
+            if (victim.first.delete()) {
+                dropped++
+                persistState()
+            } else {
+                return
+            }
+        }
+    }
+
+    private fun dropRank(type: String): Int = when (type) {
+        DebugEvent.TYPE_LOG, DebugEvent.TYPE_HELLO -> 0
+        DebugEvent.TYPE_HANDLED_ERROR -> 1
+        DebugEvent.TYPE_CRASH -> 2
+        else -> 1
+    }
+
+    internal fun truncate(event: DebugEvent): DebugEvent {
+        if (event.toJson().toByteArray(Charsets.UTF_8).size <= maxEventBytes) return event
+        var payload = LinkedHashMap(event.payload)
+        payload.remove("recentLogs")
+        var current = event.copy(payload = payload)
+        if (fits(current)) return current
+        for (key in listOf("stackTrace", "message")) {
+            val value = payload[key]?.toString() ?: continue
+            var keep = value.length
+            while (keep > 0) {
+                keep = (keep * 3) / 4
+                payload[key] = value.take(keep) + TRUNCATION_MARKER
+                current = event.copy(payload = LinkedHashMap(payload))
+                if (fits(current)) return current
+            }
+            payload[key] = TRUNCATION_MARKER
+            current = event.copy(payload = LinkedHashMap(payload))
+            if (fits(current)) return current
+        }
+        payload = LinkedHashMap()
+        payload["message"] = TRUNCATION_MARKER
+        return event.copy(payload = payload)
+    }
+
+    private fun fits(event: DebugEvent): Boolean =
+        event.toJson().toByteArray(Charsets.UTF_8).size <= maxEventBytes
+
+    private fun readAllLocked(): List<DebugEvent> =
+        eventFiles().mapNotNull { readEvent(it) }.sortedBy { it.sequence }
+
+    private fun eventFiles(): List<File> {
+        if (!dir.isDirectory) return emptyList()
+        return dir.listFiles { file ->
+            file.isFile && file.name.endsWith(".json") && file.name != STATE_FILE
+        }?.toList().orEmpty()
+    }
+
+    private fun readEvent(file: File): DebugEvent? =
+        try {
+            DebugEvent.fromJson(file.readText(Charsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun fileName(event: DebugEvent): String {
+        val seq = event.sequence.toString().padStart(12, '0')
+        val safeType = event.type.filter { it.isLetterOrDigit() || it == '_' }
+        return seq + "_" + safeType + "_" + event.eventId + ".json"
+    }
+
+    private fun ensureState() {
+        if (stateLoaded) return
+        stateLoaded = true
+        val stateFile = File(dir, STATE_FILE)
+        if (stateFile.isFile) {
+            try {
+                val root = Json.parse(stateFile.readText(Charsets.UTF_8)) as? Map<*, *>
+                nextSequence = (root?.get("nextSequence") as? Number)?.toLong() ?: 1L
+                dropped = (root?.get("droppedCount") as? Number)?.toLong() ?: 0L
+            } catch (_: Exception) {
+                nextSequence = 1
+                dropped = 0
+            }
+        }
+        if (nextSequence < 1) nextSequence = 1
+        // Never reuse a sequence that already exists on disk.
+        val maxExisting = eventFiles().mapNotNull { readEvent(it)?.sequence }.maxOrNull() ?: 0L
+        if (nextSequence <= maxExisting) nextSequence = maxExisting + 1
+    }
+
+    private fun persistState() {
+        dir.mkdirs()
+        val state = LinkedHashMap<String, Any?>()
+        state["nextSequence"] = nextSequence
+        state["droppedCount"] = dropped
+        writeAtomically(File(dir, STATE_FILE), Json.write(state))
+    }
+
+    private fun writeAtomically(target: File, text: String) {
+        target.parentFile?.mkdirs()
+        val temp = File(target.parentFile, target.name + ".tmp")
+        temp.writeText(text, Charsets.UTF_8)
+        if (!temp.renameTo(target)) {
+            // Rename can fail across some file systems. Fall back to copy then delete.
+            target.writeText(text, Charsets.UTF_8)
+            temp.delete()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_BYTES: Long = 10L * 1024L * 1024L
+        const val DEFAULT_MAX_EVENT_BYTES: Int = 64 * 1024
+        const val TRUNCATION_MARKER: String = " [truncated by DroidBridge]"
+        private const val STATE_FILE = "state.json"
+    }
+}

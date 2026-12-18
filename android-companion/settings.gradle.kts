@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "DroidBridgeCompanion"
-include(":app")
+include(":app", ":debug", ":testlab")

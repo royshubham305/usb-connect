@@ -1,4 +1,4 @@
-﻿import fs from 'node:fs';
+import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 
@@ -44,7 +44,16 @@ fs.writeFileSync(embeddedPath, 'module.exports = ' + JSON.stringify(assets) + ';
 console.log('wrote', embeddedPath);
 
 fs.mkdirSync(outDir, { recursive: true });
-const outfile = path.join(outDir, process.argv.includes('--versioned') ? 'DroidBridge-0.2.1.exe' : 'DroidBridge.exe');
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const version = pkg.version;
+const windowsVersion = version.split('-')[0].split('.').concat('0').slice(0, 4).join('.');
+const outfile = path.join(outDir, process.argv.includes('--versioned') ? `DroidBridge-${version}.exe` : 'DroidBridge.exe');
 console.log('building exe...');
-execSync(`bun build --compile "${path.join(serverDir, 'index.js')}" --outfile "${outfile}" --windows-hide-console --windows-icon installer/bridge.ico --windows-title DroidBridge --windows-version 0.2.1.0`, { stdio: 'inherit', cwd: root });
+// Bun only accepts the icon, title and file version flags when the build
+// itself runs on Windows. Cross builds from Linux or Mac still produce a
+// working Windows x64 exe, just without that embedded metadata.
+const windowsMeta = process.platform === 'win32'
+  ? ` --windows-icon installer/bridge.ico --windows-title DroidBridge --windows-version ${windowsVersion}`
+  : '';
+execSync(`bun build --compile --target=bun-windows-x64 "${path.join(serverDir, 'index.js')}" --outfile "${outfile}" --windows-hide-console${windowsMeta}`, { stdio: 'inherit', cwd: root });
 console.log('done:', outfile);

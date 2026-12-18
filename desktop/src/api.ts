@@ -175,3 +175,12 @@ export async function screenRestart(args: { host: string; port?: number; token: 
   });
   return asJson<any>(res);
 }
+
+export async function debugPost(path: string, host: string, port: number, token: string, payload: unknown): Promise<any> {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host, port, token, payload })
+  });
+  return asJson<any>(res);
+}

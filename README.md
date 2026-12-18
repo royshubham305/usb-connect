@@ -32,6 +32,8 @@ There is no server in the middle. Nothing goes to the cloud. Both devices just n
 - **Screen control.** Tap, swipe, Back, Home, Recents, and text input.
 - **File transfer.** Send files from PC to phone, and from phone to PC, with progress on both devices.
 - **MCP server.** Let an AI agent do the same things from OpenCode or another MCP client, including automatic pairing.
+- **Encrypted debug channel.** The desktop app and the MCP server can open an encrypted debug session with the phone and ask for debug status. Only debug traffic is encrypted. Screen, files and input are not encrypted yet, see Security below.
+- **Debug SDK and Test Lab.** A small Kotlin library can sit inside a debug build of your own app and record logs, handled exceptions and real crashes with stack traces. Test Lab is a sample app that shows it working. Events stay inside the tested app for now. Sending them to the companion and the PC is the next stage, not built yet.
 
 ## How it works
 
@@ -42,18 +44,22 @@ There is no server in the middle. Nothing goes to the cloud. Both devices just n
 
 ## Install
 
-There is no download release on GitHub yet. Build from source, or use the installer and portable builds described below if you have them.
+Downloads are on the GitHub releases page. The current prerelease is v0.3.0-alpha.1, with three files: `DroidBridge-0.3.0-alpha.1.exe` for Windows, `DroidBridge-companion-0.3.0-alpha.1.apk` for the phone, and `DroidBridge-TestLab-0.3.0-alpha.1.apk` for the crash capture sample. A `SHA256SUMS.txt` file lists checksums for all three.
+
+The EXE is not code signed yet, so Windows may warn about an unknown publisher. The APK files are debug signed. Google Play Protect may hard block installing the companion APK by tapping the file, because the companion declares an accessibility service and the install packages permission. If that happens, install it with Android Studio or ADB instead. Test Lab asks for neither of those things and installs normally.
+
+After updating, run automatic pairing setup again on the desktop app and on the MCP server. The debug channel needs a second stored key that older setups do not have.
 
 ### Phone
 
-Install the companion APK on your phone. Build it from `android-companion`, see [Build from source](#build-from-source).
+Install the companion APK on your phone, from the prerelease download above or built from `android-companion`, see [Build from source](#build-from-source).
 
 ### PC
 
 Two Windows options:
 
 - **Installer.** Install `desktop\release\DroidBridge-Setup.msi` for your Windows account, then launch DroidBridge from Start. Uninstall later through Windows Settings, Apps. Your received files stay in Downloads.
-- **Portable.** Run `DroidBridge-0.2.0.exe`. No install needed.
+- **Portable.** Run `DroidBridge-0.3.0-alpha.1.exe`. No install needed.
 
 If an older copy is still running, exit it in Task Manager first, so it releases port 8787. The app window opens by itself at `http://127.0.0.1:8787`.
 
@@ -143,6 +149,8 @@ For manual access, use `pair` with the current rotating code shown on the phone.
 
 ### MCP tools
 
+The 15 tools are:
+
 | Tool | What it does |
 | --- | --- |
 | `start_auto_pair` | Start automatic pairing setup |
@@ -159,6 +167,7 @@ For manual access, use `pair` with the current rotating code shown on the phone.
 | `swipe` | Swipe on the screen |
 | `input_key` | Press a key, like Back or Home |
 | `input_text` | Type text on the phone |
+| `get_debug_status` | Ask the phone for debug status over the encrypted debug channel |
 
 ## Build from source
 
@@ -170,6 +179,8 @@ cd android-companion
 ```
 
 The APK is at `android-companion/app/build/outputs/apk/debug/app-debug.apk`.
+
+The Test Lab sample builds with `./gradlew :testlab:assembleDebug`, and its APK is at `android-companion/testlab/build/outputs/apk/debug/testlab-debug.apk`. The debug SDK library is the `debug` module. Test Lab only includes it in debug builds, never in release builds.
 
 ### Desktop
 
@@ -190,7 +201,7 @@ npm run build
 npm run build:exe
 ```
 
-The output is `desktop/release/DroidBridge.exe`. The versioned portable build is `DroidBridge-0.2.0.exe`.
+The output is `desktop/release/DroidBridge.exe`. The versioned portable build takes its name from the version in `desktop/package.json`, for example `DroidBridge-0.3.0-alpha.1.exe`.
 
 ### Windows installer
 
@@ -220,9 +231,11 @@ npm run build
 
 Use only a trusted hotspot.
 
-The connection between the phone and PC is HTTP, with no transport encryption. Pairing codes, session tokens, screen data, and file contents travel over that connection. Anyone who can watch that hotspot traffic could read them.
+The connection between the phone and PC is HTTP, with no transport encryption. Pairing codes, session tokens, screen data, and file contents travel over that connection. Anyone who can watch that hotspot traffic could read them. Debug messages are the one exception, explained below.
 
 During automatic pairing setup, the phone does encrypt the comparison code and the approved setup key for a temporary Windows RSA-OAEP key. That protects the setup step. It does not encrypt the normal session that follows.
+
+Debug traffic is encrypted now. Phone and PC prove they hold the pairing secret, make fresh session keys for each debug session, and send debug messages with AES 256 GCM and sequence numbers, so replayed or changed messages are rejected. There is no plain fallback. If encryption cannot be set up, the debug channel refuses to open. It also needs automatic pairing, because a manual six digit code cannot protect a key exchange. Screen, files, APK install and input still travel as plain HTTP. No packet capture of the debug channel on a real hotspot has been done yet, so treat the encryption as built and tested in code, not yet proven on the wire.
 
 So the rule is simple. Use your own phone hotspot, with a strong password, and do not use DroidBridge on a shared or public network.
 
@@ -234,11 +247,14 @@ So the rule is simple. Use your own phone hotspot, with a strong password, and d
 - This is a local hotspot tool only. There is no cloud relay. Both devices must be on the same hotspot network.
 - The desktop app is for Windows. The installer is per user, x64.
 - Automatic pairing needs the clocks on both devices to agree. Leave automatic date and time on.
+- Test Lab events stay inside Test Lab for now. The relay that sends crashes and logs from a tested app to the companion and the PC is not built yet, so the debug channel only reports status today.
+- The companion APK is debug signed, and Google Play Protect may hard block sideloading it. Android Studio or ADB install is the reliable route for now.
+- The Windows EXE is not code signed yet, so Windows may warn about an unknown publisher.
 
 ## Project structure
 
 ```text
-android-companion/   Android app, server plus screen capture plus input plus APK install
+android-companion/   Android app, server plus screen capture plus input plus APK install, plus debug SDK and Test Lab sample
 desktop/             Windows desktop UI and server, web UI plus local bridge
 mcp-server/          MCP server for agent and tool control
 docs/                Manual verification notes

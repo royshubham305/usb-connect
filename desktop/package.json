@@ -1,6 +1,6 @@
 {
   "name": "droidbridge-desktop",
-  "version": "0.2.1",
+  "version": "0.3.0-alpha.1",
   "private": true,
   "description": "DroidBridge desktop app - connect to Android companion over phone hotspot (no Electron, local web UI)",
   "license": "MIT",
@@ -12,7 +12,8 @@
     "start": "node server/index.js",
     "preview": "vite preview",
     "build:installer": "npm run build && npm run build:exe -- --versioned && wix build installer/DroidBridge.wxs -arch x64 -out release/DroidBridge-Setup.msi",
-    "build:exe": "node scripts/build-exe.mjs"
+    "build:exe": "node scripts/build-exe.mjs",
+    "test": "node --test scripts/pairing.test.mjs scripts/files.test.mjs scripts/debug.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
