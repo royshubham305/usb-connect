@@ -1,5 +1,14 @@
 import { beginSetup, phoneCode, protect } from './pairing.js';
 import { DebugChannelClient } from './debugChannel.js';
+import {
+  PACKAGE_NAME_PATTERN,
+  assertValidPackageName,
+  getDebugSnapshot,
+  listRecentDebugEvents,
+  markerFromLaunchReply,
+  waitForDebugEvent,
+  type AgentLoopChannel,
+} from './agentLoop.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -140,7 +149,70 @@ async function apiGetBytes(p: string, auth = false): Promise<{ bytes: Buffer; co
   return { bytes: arr, contentType: res.headers.get('content-type') || 'application/octet-stream' };
 }
 
-const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.4' });
+async function uploadApk(apkPath: string) {
+  const abs = path.resolve(apkPath);
+  const data = await fs.readFile(abs);
+  const name = path.basename(abs);
+  const { createHash } = await import('node:crypto');
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  const res = await request(`/apk/upload?name=${encodeURIComponent(name)}&sha256=${sha256}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/vnd.android.package-archive', 'X-Filename': name, 'X-Sha256': sha256 },
+    body: data
+  }, true, 10 * 60 * 1000);
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((out as any).error || `HTTP ${res.status}`);
+  return out as any;
+}
+
+async function installApk(apkId: string) {
+  return apiPost('/apk/install', { apkId }, true);
+}
+
+/**
+ * Launch through the paired companion route, launcher activity only.
+ * The reply carries newestReceiveSequence, the marker for waiting. The
+ * companion marker wins because it is read at launch. When the reply has
+ * no marker and automatic pairing is set up, debug status is the fallback,
+ * read just after launch, so it may already include the first events from
+ * the new run. With manual pairing only there is no debug channel, so the
+ * marker stays null and the note says how to get one.
+ */
+async function launchApp(packageName: string) {
+  assertValidPackageName(packageName);
+  const reply = await apiPost('/app/launch', { packageName }, true);
+  if (reply?.ok === false) {
+    throw new Error(reply.error || reply.message || 'Launch failed for ' + packageName + '.');
+  }
+  let marker = markerFromLaunchReply(reply);
+  let markerNote: string | undefined;
+  if (marker === null) {
+    if (setupKey) {
+      try {
+        const status = await debugClient.getStatus(await debugTarget());
+        marker = status.newestReceiveSequence;
+        markerNote = 'Marker read from debug status just after launch because the launch reply ' +
+          'carried none. It may already include the first events from this run, so a wait for ' +
+          'HELLO after it can miss the start event.';
+      } catch {
+        markerNote = 'The launch reply carried no marker and debug status could not be read. ' +
+          'Call get_debug_status for a marker before the next test.';
+      }
+    } else {
+      markerNote = 'Automatic pairing is not set up, so there is no debug marker. Run ' +
+        'start_auto_pair, then call get_debug_status or get_debug_snapshot for a marker.';
+    }
+  }
+  return {
+    ...reply,
+    launched: reply?.launched ?? true,
+    packageName,
+    newestReceiveSequence: marker,
+    ...(markerNote ? { markerNote } : {}),
+  };
+}
+
+const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.5' });
 
 function ok(data: any) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
@@ -215,25 +287,63 @@ server.tool('get_device_info', 'Get detailed info about the connected Android de
 });
 
 server.tool('upload_apk', 'Upload an APK file to the connected Android device. Requires pairing token.', { apkPath: z.string().describe('Absolute path to APK on this machine') }, async ({ apkPath }) => {
-  try {
-    const abs = path.resolve(apkPath);
-    const data = await fs.readFile(abs);
-    const name = path.basename(abs);
-    const { createHash } = await import('node:crypto');
-    const sha256 = createHash('sha256').update(data).digest('hex');
-    const res = await request(`/apk/upload?name=${encodeURIComponent(name)}&sha256=${sha256}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/vnd.android.package-archive', 'X-Filename': name, 'X-Sha256': sha256 },
-      body: data
-    }, true, 10 * 60 * 1000);
-    const out = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error((out as any).error || `HTTP ${res.status}`);
-    return ok(out);
-  } catch (e: any) { return err(e); }
+  try { return ok(await uploadApk(apkPath)); } catch (e: any) { return err(e); }
 });
 
 server.tool('install_apk', 'Install a previously uploaded APK on the connected Android device. Requires pairing token.', { apkId: z.string().describe('apkId returned by upload_apk') }, async ({ apkId }) => {
-  try { return ok(await apiPost('/apk/install', { apkId }, true)); } catch (e: any) { return err(e); }
+  try { return ok(await installApk(apkId)); } catch (e: any) { return err(e); }
+});
+
+server.tool('launch_app', 'Launch an installed app by package name through its launcher activity. Requires pairing. Works with the DroidBridge Test variant too, no accessibility service needed. Returns newestReceiveSequence, the marker at launch. Record the marker before the test and wait only for events after it, so an old crash never counts as a new failure. A crash saved by the SDK is delivered on next launch, so relaunch with this tool, then wait_for_debug_event for CRASH after the marker to collect it.', {
+  packageName: z.string().regex(PACKAGE_NAME_PATTERN).describe('Android package name, for example com.example.app')
+}, async ({ packageName }) => {
+  try { return ok(await launchApp(packageName)); } catch (e: any) { return err(e); }
+});
+
+server.tool('install_and_launch', 'Upload an APK, install it, then launch the app, in one call. Returns the upload result, install result, launch result and newestReceiveSequence, the fresh marker for waiting. Record the marker and wait only for events after it, so an old crash never counts as a new failure. Install needs the full DroidBridge companion. With the DroidBridge Test variant this fails plainly at install, and launch_app alone still works there. Android may still ask for install confirmation on the phone. If launch opened the old build, confirm the install on the phone, then call launch_app again for a fresh marker.', {
+  apkPath: z.string().describe('Absolute path to APK on this machine'),
+  packageName: z.string().regex(PACKAGE_NAME_PATTERN).describe('Android package name of the app in the APK, for example com.example.app')
+}, async ({ apkPath, packageName }) => {
+  try {
+    assertValidPackageName(packageName);
+    let upload: any;
+    let install: any;
+    let stage = 'Upload';
+    try {
+      upload = await uploadApk(apkPath);
+      if (!upload?.apkId) throw new Error('Upload reply carried no apkId.');
+      stage = 'Install';
+      install = await installApk(upload.apkId);
+      if (install?.ok === false) {
+        throw new Error(install.error || install.message || 'install failed');
+      }
+    } catch (e: any) {
+      throw new Error(
+        stage + ' failed: ' + (e?.message || String(e)) +
+        '. Install needs the full DroidBridge companion. With the DroidBridge Test variant ' +
+        'install is not available, but launch_app alone still works there.'
+      );
+    }
+    let launch: any;
+    try {
+      launch = await launchApp(packageName);
+    } catch (e: any) {
+      throw new Error('Install finished but launch failed: ' + (e?.message || String(e)));
+    }
+    return ok({
+      ok: true,
+      packageName,
+      upload,
+      install,
+      launch,
+      newestReceiveSequence: launch.newestReceiveSequence,
+      note: install?.status === 'started'
+        ? 'Install session started. Android may still ask for confirmation on the phone. ' +
+          'If launch opened the old build, confirm the install on the phone, then call ' +
+          'launch_app again for a fresh marker. Wait only for events after the marker.'
+        : 'Record newestReceiveSequence as the marker and wait only for events after it.',
+    });
+  } catch (e: any) { return err(e); }
 });
 
 server.tool('get_screen_status', 'Get screen capture status (running, width, height, canRestart). Requires pairing token.', {}, async () => {
@@ -286,6 +396,19 @@ async function debugTarget() {
   return { host: target.host, port: target.port, token, setupKey: key };
 }
 
+/** One debug target per tool call, adapted to the agent loop helpers. */
+async function agentLoopChannel(): Promise<AgentLoopChannel> {
+  const target = await debugTarget();
+  return {
+    getStatus: () => debugClient.getStatus(target),
+    listEvents: params => debugClient.listEvents(target, params),
+    getLatestCrash: packageName => debugClient.getLatestCrash(target, packageName),
+    getLatestFreeze: packageName => debugClient.getLatestFreeze(target, packageName),
+    getPerfSummary: params => debugClient.getPerfSummary(target, params),
+    listNetworkFailures: params => debugClient.listNetworkFailures(target, params),
+  };
+}
+
 server.tool('get_debug_status', 'Check the encrypted debug channel status on the phone. Requires automatic pairing setup. Returns companion and debug protocol versions, session expiry, stored, dropped and crash event counts, freeze and network failure counts when the phone reports them (null on older phones), approved and pending app counts, and the newest receive sequence.', {}, async () => {
   try {
     return ok(await debugClient.getStatus(await debugTarget()));
@@ -300,7 +423,7 @@ server.tool('get_latest_crash', 'Read the newest crash event stored on the phone
   } catch (e: any) { return err(e); }
 });
 
-server.tool('list_debug_events', 'List debug events stored on the phone over the encrypted debug channel, oldest first, paged by receive sequence. Requires automatic pairing setup. Pass nextCursor from the previous reply as afterSequence to read the next page while hasMore is true.', {
+server.tool('list_debug_events', 'List debug events stored on the phone over the encrypted debug channel, oldest first, paged by receive sequence. For the latest evidence use list_recent_debug_events instead, it returns newest first. Use this tool for full history paging. Requires automatic pairing setup. Pass nextCursor from the previous reply as afterSequence to read the next page while hasMore is true.', {
   afterSequence: z.number().int().min(0).optional().describe('Return events received after this sequence number'),
   limit: z.number().int().min(1).optional().describe('Most events to return in one page, the phone may return fewer to fit one reply'),
   packageName: z.string().min(1).optional().describe('Only return events from this app package'),
@@ -342,6 +465,35 @@ server.tool('list_network_failures', 'List recent failed or slow network events 
 }, async (args) => {
   try {
     return ok(await debugClient.listNetworkFailures(await debugTarget(), args));
+  } catch (e: any) { return err(e); }
+});
+
+server.tool('wait_for_debug_event', 'Wait for a new debug event after a marker, polling about every 2 seconds. Requires automatic pairing setup. Pass afterSequence as the marker from launch_app, install_and_launch, get_debug_snapshot or get_debug_status, and only events after it count, so an old crash never counts as a new failure. If afterSequence is omitted, the current newest sequence becomes the marker and only events arriving from now on count. timeoutSeconds defaults to 60 and is capped at 120. Returns found true with the event, or found false with newestReceiveSequence and counts. No crash in the window plus a HELLO after the marker means the app started and did not crash in that window, never proof it is fixed for good.', {
+  types: z.array(z.string().min(1)).min(1).describe('Event types to wait for, for example ["CRASH", "FREEZE"] or ["HELLO"]'),
+  packageName: z.string().regex(PACKAGE_NAME_PATTERN).optional().describe('Only count events from this app package'),
+  afterSequence: z.number().int().min(0).optional().describe('Marker sequence. Only events received after it count. Omit to use the current newest sequence as the marker'),
+  timeoutSeconds: z.number().int().min(1).max(120).optional().describe('How long to wait, default 60, capped at 120')
+}, async (args) => {
+  try {
+    return ok(await waitForDebugEvent(await agentLoopChannel(), args));
+  } catch (e: any) { return err(e); }
+});
+
+server.tool('get_debug_snapshot', 'One call diagnosis picture over the encrypted debug channel: status counts, latest crash, latest freeze, perf summary, recent network failures and the newest few events, each trimmed with stack traces capped at 4000 characters and a note when capped. Requires automatic pairing setup. Start diagnosis here instead of five separate calls. Returns newestReceiveSequence, the marker to record before the next test. Wait only for events after the marker, so an old crash never counts as a new failure. A section an older phone cannot serve comes back as an error note field instead of failing the whole snapshot. Read a full stack trace with get_latest_crash or get_latest_freeze.', {
+  packageName: z.string().regex(PACKAGE_NAME_PATTERN).optional().describe('Only include evidence from this app package')
+}, async ({ packageName }) => {
+  try {
+    return ok(await getDebugSnapshot(await agentLoopChannel(), { packageName }));
+  } catch (e: any) { return err(e); }
+});
+
+server.tool('list_recent_debug_events', 'List the newest debug events first over the encrypted debug channel. Requires automatic pairing setup. Use this for latest evidence. Use list_debug_events for full history paging from the oldest event. Limit defaults to 20 and is capped at 50. Returns newestReceiveSequence, the marker to record before the next test.', {
+  limit: z.number().int().min(1).max(50).optional().describe('Most events to return, default 20, capped at 50'),
+  packageName: z.string().regex(PACKAGE_NAME_PATTERN).optional().describe('Only return events from this app package'),
+  type: z.string().min(1).optional().describe('Only return events of this type, for example CRASH, HELLO, FREEZE or NETWORK')
+}, async (args) => {
+  try {
+    return ok(await listRecentDebugEvents(await agentLoopChannel(), args));
   } catch (e: any) { return err(e); }
 });
 

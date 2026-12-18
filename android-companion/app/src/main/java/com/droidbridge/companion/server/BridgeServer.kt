@@ -1,6 +1,8 @@
 ﻿package com.droidbridge.companion.server
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import com.droidbridge.companion.BuildConfig
 import com.droidbridge.companion.install.ApkInstaller
@@ -153,6 +155,7 @@ class BridgeServer(
     val logs = CopyOnWriteArrayList<String>()
     internal val files = FileTransfers(context)
     val apkStore = ApkStore(context)
+    private val launchRateLimiter = LaunchRateLimiter()
     private val debugChannel = DebugChannelManager(
         secretBytes = { pairing.secretBytesForDebug() },
         companionVersion = { BuildConfig.VERSION_NAME },
@@ -592,6 +595,85 @@ class BridgeServer(
                 }
                 log("GET /apk/status $apkId (${session.clientName}) -> ${meta.lastInstallStatus}")
                 call.respond(ApkStatusResponse(meta))
+            }
+
+            // Launch the launcher activity of one installed package for a
+            // paired client. Bearer header only, like the debug routes.
+            // Launcher intent only: no arbitrary component, no deep link,
+            // no force stop, clear or uninstall in this stage.
+            post("/app/launch") {
+                val session = requireBearerHeader(call) ?: return@post
+                val raw = call.receiveText()
+                if (raw.toByteArray(Charsets.UTF_8).size > 4 * 1024) {
+                    call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse(error = "Launch request is too large."))
+                    return@post
+                }
+                val packageName = runCatching {
+                    Json.decodeFromString<AppLaunchRequest>(raw).packageName
+                }.getOrNull()
+                if (!isValidLaunchPackageName(packageName)) {
+                    call.respond(
+                        HttpStatusCode.BadRequest,
+                        ErrorResponse(error = "Invalid package name. Provide a package name like com.example.app.")
+                    )
+                    return@post
+                }
+                val validPackageName = packageName!!
+                val clientKey = session.clientName + "@" + call.request.local.remoteHost
+                if (!launchRateLimiter.tryAcquire(clientKey, System.currentTimeMillis())) {
+                    call.respond(
+                        HttpStatusCode.TooManyRequests,
+                        ErrorResponse(error = "Too many launch requests. Wait a minute and try again.")
+                    )
+                    return@post
+                }
+                val launchIntent = this@BridgeServer.context.packageManager
+                    .getLaunchIntentForPackage(validPackageName)
+                if (launchIntent == null) {
+                    call.respond(
+                        HttpStatusCode.NotFound,
+                        ErrorResponse(
+                            error = "No launcher activity found for package $validPackageName. " +
+                                "It may not be installed, or it has no launcher screen."
+                        )
+                    )
+                    return@post
+                }
+                // Marker first, so events from this launch land after it
+                // and an old crash never counts as a new one.
+                val marker = RelayHub.core(this@BridgeServer.context)
+                    .store.stats().newestReceiveSequence
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val launchedAt = System.currentTimeMillis()
+                try {
+                    this@BridgeServer.context.startActivity(launchIntent)
+                } catch (_: ActivityNotFoundException) {
+                    call.respond(
+                        HttpStatusCode.NotFound,
+                        ErrorResponse(
+                            error = "No launcher activity found for package $validPackageName. " +
+                                "It may not be installed, or it has no launcher screen."
+                        )
+                    )
+                    return@post
+                } catch (e: Exception) {
+                    log("Launch FAILED for $validPackageName: ${e.message}")
+                    call.respond(
+                        HttpStatusCode.InternalServerError,
+                        ErrorResponse(error = "Could not launch package $validPackageName: ${e.message ?: "unknown error"}")
+                    )
+                    return@post
+                }
+                log("Launched $validPackageName by ${session.clientName} (marker $marker)")
+                call.respond(
+                    AppLaunchResponse(
+                        ok = true,
+                        launched = true,
+                        packageName = validPackageName,
+                        launchedAt = launchedAt,
+                        newestReceiveSequence = marker
+                    )
+                )
             }
 
             get("/screen") {

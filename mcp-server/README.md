@@ -14,12 +14,38 @@ Keep `~/.droidbridge-mcp.json` private. It contains a session token and, after a
 
 ## Tools
 
-- `list_devices` - discover the companion on the hotspot network (no auth).
-- `get_device_info` - authenticated device details.
-- `upload_apk` - upload an APK to the companion (Phase 2 endpoint on the Android app).
-- `install_apk` - trigger install of an uploaded APK (Phase 2 endpoint on the Android app).
+26 tools in total.
 
-`list_devices` and `get_device_info` work with the Phase 1 companion. `upload_apk` / `install_apk` require the companion to be updated to Phase 2.
+Pairing and device: `pair`, `start_auto_pair`, `connection_status`, `list_devices`, `get_device_info`.
+
+Install and screen: `upload_apk`, `install_apk`, `launch_app`, `install_and_launch`, `get_screen_status`, `restart_screen_capture`, `get_screenshot`.
+
+Input: `tap`, `swipe`, `input_key`, `input_text`. These need the full companion accessibility service, so they do not work with the DroidBridge Test variant. `launch_app` works with the Test variant too, because launching needs no accessibility service and no install permission. Install needs the full companion.
+
+Debug reads over the encrypted channel, automatic pairing required: `get_debug_status`, `get_latest_crash`, `list_debug_events`, `get_debug_event`, `get_latest_freeze`, `get_perf_summary`, `list_network_failures`, `wait_for_debug_event`, `get_debug_snapshot`, `list_recent_debug_events`.
+
+## Agent loop
+
+Record the marker before the test, then wait only for events after it, so an old crash never counts as a new failure. The marker is `newestReceiveSequence`. `launch_app` and `install_and_launch` return it at launch. `get_debug_snapshot`, `list_recent_debug_events` and `get_debug_status` return the current one. Every wait and snapshot reply carries it too.
+
+Copy paste prompt for an agent:
+
+```text
+Install this APK, launch the app, wait for HELLO after the launch marker, tap through the main screen, wait up to 60 seconds for CRASH or FREEZE, then call get_debug_snapshot and show me the stack trace. After I approve the fix, reinstall, relaunch, and wait again. Report no crash in window only if HELLO arrived and no crash followed.
+```
+
+No crash in window is evidence, not proof a bug is fixed for good. A crash saved by the SDK is delivered on next launch, so after a crash, relaunch with `launch_app` and wait for CRASH after the new marker to collect it.
+
+Which debug tool to pick:
+
+| Need | Tool |
+| --- | --- |
+| Latest evidence, newest first | `list_recent_debug_events` |
+| Full history, oldest first, paged | `list_debug_events` |
+| Wait for the next event after a marker | `wait_for_debug_event` |
+| Whole picture first, one call | `get_debug_snapshot` |
+| Full stack trace of the newest crash | `get_latest_crash` |
+| Full stack trace of the newest freeze | `get_latest_freeze` |
 
 ## Build
 
