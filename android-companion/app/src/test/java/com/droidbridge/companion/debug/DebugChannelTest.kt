@@ -4,11 +4,46 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.security.KeyPair
+import javax.crypto.spec.SecretKeySpec
 
 class DebugChannelTest {
 
     private val secret = ByteArray(20) { (it + 1).toByte() }
+    private val clock = 1_800_000_000_000L
+
+    private fun testCore(): RelayCore {
+        val base = Files.createTempDirectory("relay-channel-test").toFile()
+        val registry = RelayRegistry(File(base, "registry"))
+        val store = RelayEventStore(
+            File(base, "events"),
+            { SecretKeySpec(ByteArray(32) { 5 }, "AES") },
+            now = { clock }
+        )
+        return RelayCore(registry, store, RelayService(registry, store, now = { clock }))
+    }
+
+    private fun eventJson(
+        id: String,
+        type: String = "LOG",
+        pkg: String = "com.example.app",
+        message: String = "hi"
+    ): String =
+        """{"protocol":"DBDP","version":"1.0","event_id":"$id","session_id":"s1",""" +
+            """"build_id":"1.0+1","package":"$pkg","timestamp":$clock,"sequence":1,""" +
+            """"type":"$type","severity":"INFO","recovered":false,""" +
+            """"payload":{"message":"$message"}}"""
+
+    private fun seedApproved(core: RelayCore, events: List<String>) {
+        val caller = RelayCaller(
+            "com.example.app", setOf("com.example.app"), "aa".repeat(32), "Example"
+        )
+        core.service.hello(caller, "1.0")
+        core.registry.approve("com.example.app", "aa".repeat(32))
+        events.forEach { core.service.submit(caller, "1.0", listOf(it)) }
+    }
 
     private fun hex(bytes: ByteArray): String =
         bytes.joinToString("") { "%02x".format(it) }
@@ -134,19 +169,23 @@ class DebugChannelTest {
 
     @Test
     fun handshakeAndGetStatus() {
-        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { testCore() })
         val client = openSession(manager)
         val response = send(manager, client, """{"requestId":"r1","operation":"get_status"}""")
         assertTrue(response.contains("\"ok\":true"))
         assertTrue(response.contains("\"companionVersion\":\"0.3.0-alpha.1\""))
-        assertTrue(response.contains("\"storedEventCount\":null"))
-        assertTrue(response.contains("Not available until stage 4 relay."))
+        assertTrue(response.contains("\"storedEventCount\":0"))
+        assertTrue(response.contains("\"droppedEventCount\":0"))
+        assertTrue(response.contains("\"crashCount\":0"))
+        assertTrue(response.contains("\"approvedAppCount\":0"))
+        assertTrue(response.contains("\"pendingAppCount\":0"))
+        assertTrue(response.contains("\"newestReceiveSequence\":0"))
         assertEquals(1, manager.activeSessionCount())
     }
 
     @Test
     fun unknownOperationGetsEncryptedErrorAndSessionStays() {
-        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { testCore() })
         val client = openSession(manager)
         val response = send(manager, client, """{"requestId":"r2","operation":"get_crashes"}""")
         assertTrue(response.contains("\"ok\":false"))
@@ -156,7 +195,7 @@ class DebugChannelTest {
 
     @Test
     fun duplicateRequestIdReturnsCachedResponse() {
-        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { testCore() })
         val client = openSession(manager)
         val first = send(manager, client, """{"requestId":"same","operation":"get_status"}""")
         val second = send(manager, client, """{"requestId":"same","operation":"get_status"}""")
@@ -165,7 +204,7 @@ class DebugChannelTest {
 
     @Test
     fun replaySequenceClosesSession() {
-        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { testCore() })
         val client = openSession(manager)
         send(manager, client, """{"requestId":"r1","operation":"get_status"}""")
         val keys = client.keys ?: error("session not open")
@@ -183,7 +222,7 @@ class DebugChannelTest {
 
     @Test
     fun tamperClosesSession() {
-        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { testCore() })
         val client = openSession(manager)
         val keys = client.keys ?: error("session not open")
         val ciphertext = DebugCrypto.encryptFrame(
@@ -201,7 +240,7 @@ class DebugChannelTest {
 
     @Test
     fun wrongFinishProofRemovesSession() {
-        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" })
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { testCore() })
         val client = Client()
         val started = manager.start(
             "opencode-mcp", "1",
@@ -218,8 +257,8 @@ class DebugChannelTest {
 
     @Test
     fun expiryAndOneSessionPerClient() {
-        var clock = 1_000_000L
-        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, now = { clock })
+        var testClock = 1_000_000L
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { testCore() }, now = { testClock })
         val first = openSession(manager)
         val second = openSession(manager)
         assertEquals(1, manager.activeSessionCount())
@@ -229,12 +268,122 @@ class DebugChannelTest {
             fail("replaced session should be rejected")
         } catch (_: DebugChannelException) {
         }
-        clock += 12L * 60L * 60L * 1000L + 1L
+        testClock += 12L * 60L * 60L * 1000L + 1L
         try {
             send(manager, second, """{"requestId":"late","operation":"get_status"}""")
             fail("expired session should be rejected")
         } catch (_: DebugChannelException) {
         }
         assertEquals(0, manager.activeSessionCount())
+    }
+
+    @Test
+    fun statusReportsRealRelayNumbers() {
+        val core = testCore()
+        seedApproved(
+            core,
+            listOf(eventJson("e-1"), eventJson("e-2", type = "CRASH"))
+        )
+        // One more app waiting for approval.
+        core.service.hello(
+            RelayCaller("com.example.other", setOf("com.example.other"), "bb".repeat(32), "Other"),
+            "1.0"
+        )
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { core })
+        val client = openSession(manager)
+        val response = send(manager, client, """{"requestId":"s1","operation":"get_status"}""")
+        assertTrue(response.contains("\"storedEventCount\":2"))
+        assertTrue(response.contains("\"crashCount\":1"))
+        assertTrue(response.contains("\"approvedAppCount\":1"))
+        assertTrue(response.contains("\"pendingAppCount\":1"))
+        assertTrue(response.contains("\"newestReceiveSequence\":2"))
+    }
+
+    @Test
+    fun listEventsPagesWithCursorAndFilters() {
+        val core = testCore()
+        seedApproved(core, (1..5).map { eventJson("e-$it") })
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { core })
+        val client = openSession(manager)
+        val page1 = send(
+            manager, client,
+            """{"requestId":"p1","operation":"list_events","params":{"afterSequence":0,"limit":2}}"""
+        )
+        assertTrue(page1.contains("\"event_id\":\"e-1\""))
+        assertTrue(page1.contains("\"event_id\":\"e-2\""))
+        assertTrue(page1.contains("\"nextCursor\":2"))
+        assertTrue(page1.contains("\"hasMore\":true"))
+        val page2 = send(
+            manager, client,
+            """{"requestId":"p2","operation":"list_events","params":{"afterSequence":2,"limit":50}}"""
+        )
+        assertTrue(page2.contains("\"event_id\":\"e-5\""))
+        assertTrue(page2.contains("\"nextCursor\":5"))
+        assertTrue(page2.contains("\"hasMore\":false"))
+        val filtered = send(
+            manager, client,
+            """{"requestId":"p3","operation":"list_events","params":{"type":"CRASH"}}"""
+        )
+        assertTrue(filtered.contains("\"events\":[]"))
+        val badType = send(
+            manager, client,
+            """{"requestId":"p4","operation":"list_events","params":{"type":"METRIC"}}"""
+        )
+        assertTrue(badType.contains("\"ok\":false"))
+    }
+
+    @Test
+    fun listEventsReplyStaysUnderByteCap() {
+        val core = testCore()
+        val big = "x".repeat(60 * 1024)
+        seedApproved(core, (1..6).map { eventJson("big-$it", message = big) })
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { core })
+        val client = openSession(manager)
+        val response = send(
+            manager, client,
+            """{"requestId":"b1","operation":"list_events","params":{"limit":50}}"""
+        )
+        assertTrue(
+            response.toByteArray(Charsets.UTF_8).size <=
+                DebugChannelManager.MAX_LIST_RESPONSE_BYTES + 1024
+        )
+        assertTrue(response.contains("\"hasMore\":true"))
+        assertTrue(response.contains("\"event_id\":\"big-1\""))
+    }
+
+    @Test
+    fun getEventAndLatestCrash() {
+        val core = testCore()
+        seedApproved(
+            core,
+            listOf(
+                eventJson("log-1"),
+                eventJson("crash-1", type = "CRASH", message = "boom")
+            )
+        )
+        val manager = DebugChannelManager({ secret }, { "0.3.0-alpha.1" }, { core })
+        val client = openSession(manager)
+        val found = send(
+            manager, client,
+            """{"requestId":"g1","operation":"get_event","params":{"eventId":"crash-1"}}"""
+        )
+        assertTrue(found.contains("\"ok\":true"))
+        assertTrue(found.contains("\"receiveSequence\":2"))
+        assertTrue(found.contains("boom"))
+        val missing = send(
+            manager, client,
+            """{"requestId":"g2","operation":"get_event","params":{"eventId":"nope"}}"""
+        )
+        assertTrue(missing.contains("\"ok\":false"))
+        val latest = send(
+            manager, client,
+            """{"requestId":"g3","operation":"get_latest_crash","params":{}}"""
+        )
+        assertTrue(latest.contains("\"event_id\":\"crash-1\""))
+        val noneForPackage = send(
+            manager, client,
+            """{"requestId":"g4","operation":"get_latest_crash","params":{"packageName":"com.example.missing"}}"""
+        )
+        assertTrue(noneForPackage.contains("\"event\":null"))
     }
 }

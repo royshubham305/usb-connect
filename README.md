@@ -32,8 +32,9 @@ There is no server in the middle. Nothing goes to the cloud. Both devices just n
 - **Screen control.** Tap, swipe, Back, Home, Recents, and text input.
 - **File transfer.** Send files from PC to phone, and from phone to PC, with progress on both devices.
 - **MCP server.** Let an AI agent do the same things from OpenCode or another MCP client, including automatic pairing.
-- **Encrypted debug channel.** The desktop app and the MCP server can open an encrypted debug session with the phone and ask for debug status. Only debug traffic is encrypted. Screen, files and input are not encrypted yet, see Security below.
-- **Debug SDK and Test Lab.** A small Kotlin library can sit inside a debug build of your own app and record logs, handled exceptions and real crashes with stack traces. Test Lab is a sample app that shows it working. Events stay inside the tested app for now. Sending them to the companion and the PC is the next stage, not built yet.
+- **Encrypted debug channel.** The desktop app and the MCP server can open an encrypted debug session with the phone, ask for debug status, list stored debug events, and read the latest crash with its stack trace. Only debug traffic is encrypted. Screen, files and input are not encrypted yet, see Security below.
+- **Debug workspace.** The desktop app has a Debug page in the sidebar with live event counts, filters for package, type and severity, text search over loaded events, a crashes only view, full event detail with copy and download, and pause for reading a stack trace without the list moving.
+- **Debug SDK and Test Lab.** A small Kotlin library can sit inside a debug build of your own app and record logs, handled exceptions and real crashes with stack traces. Test Lab is a sample app that shows it working. After you approve the app once in the companion, events are relayed to the companion, stored there encrypted, and read back by the desktop app and MCP over the encrypted debug channel. A crash is delivered on the next app launch, because the dying process cannot send it.
 
 ## How it works
 
@@ -149,7 +150,7 @@ For manual access, use `pair` with the current rotating code shown on the phone.
 
 ### MCP tools
 
-The 15 tools are:
+The 18 tools are:
 
 | Tool | What it does |
 | --- | --- |
@@ -167,7 +168,10 @@ The 15 tools are:
 | `swipe` | Swipe on the screen |
 | `input_key` | Press a key, like Back or Home |
 | `input_text` | Type text on the phone |
-| `get_debug_status` | Ask the phone for debug status over the encrypted debug channel |
+| `get_debug_status` | Ask the phone for debug status and stored event counts over the encrypted debug channel |
+| `get_latest_crash` | Read the newest crash and stack trace from the phone |
+| `list_debug_events` | List stored debug events from the phone, newest pages by cursor |
+| `get_debug_event` | Read one stored debug event by its ID |
 
 ## Build from source
 
@@ -247,7 +251,7 @@ So the rule is simple. Use your own phone hotspot, with a strong password, and d
 - This is a local hotspot tool only. There is no cloud relay. Both devices must be on the same hotspot network.
 - The desktop app is for Windows. The installer is per user, x64.
 - Automatic pairing needs the clocks on both devices to agree. Leave automatic date and time on.
-- Test Lab events stay inside Test Lab for now. The relay that sends crashes and logs from a tested app to the companion and the PC is not built yet, so the debug channel only reports status today.
+- The relay and the desktop Debug workspace are built in source at version 0.3.0-alpha.3. The relay path was proven on a real phone and PC, with a Test Lab crash read on the desktop over the phone hotspot. The alpha 3 workspace still needs its PC proof, and a few relay checks are still open, so no alpha 3 download is published yet. The downloads above are still alpha 1. A crash reaches the companion on the next app launch, not at the moment of the crash, and only after you approve the tested app in the companion. Clearing stored debug events stays on the phone.
 - The companion APK is debug signed, and Google Play Protect may hard block sideloading it. Android Studio or ADB install is the reliable route for now.
 - The Windows EXE is not code signed yet, so Windows may warn about an unknown publisher.
 

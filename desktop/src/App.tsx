@@ -1,8 +1,8 @@
-import { ArrowRightLeft, Smartphone, Monitor, Package, Activity, Wifi, Battery, ChevronRight } from 'lucide-react';
+import { ArrowRightLeft, Smartphone, Monitor, Package, Activity, Wifi, Battery, ChevronRight, Bug } from 'lucide-react';
 import { FileTransfer } from './FileTransfer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { codeAt, requestSetup, matchesPhone, stepNow, storedDebugKey, storedKey } from './pairing';
-import { DebugPanel } from './DebugPanel';
+import { DebugPage } from './DebugPanel';
 import * as api from './api';
 import type { ApkUploadResult, DeviceInfo, DiscoveryResult, StatusResponse } from './types';
 
@@ -458,6 +458,7 @@ export default function App() {
   const pages = [
     { name: 'File transfer', icon: ArrowRightLeft },
     { name: 'Connection', icon: Smartphone },
+    { name: 'Debug', icon: Bug },
     { name: 'Screen mirror', icon: Monitor },
     { name: 'APK installer', icon: Package },
     { name: 'Activity', icon: Activity }
@@ -498,7 +499,7 @@ export default function App() {
           <p>{connected ? 'Pair this device to start using DroidBridge.' : 'Join your phone’s hotspot and open DroidBridge on Android.'}</p></div>
           <button onClick={()=>setPage(1)}>{connected ? 'Pair phone' : 'Set up connection'} <ChevronRight size={16}/></button>
         </div>}
-        {message && (page === 1 || page === 3 || page === 2 || message.kind === 'err' && online) &&
+        {message && (page === 1 || page === 4 || page === 3 || message.kind === 'err' && online) &&
           <div role="status" className={'notice ' + message.kind}>{message.text}</div>}
         <div hidden={page !== 0}>
           <FileTransfer key={host + ":" + port + ":" + token} host={host} port={port} token={online ? token : null} />
@@ -590,12 +591,10 @@ export default function App() {
           )}
           </section>
         </div>
-        {paired && token && (
-          <div hidden={page !== 1}>
-            <DebugPanel host={host} port={port} token={token} clientName={`windows-${navigator.platform || 'desktop'}`} />
-          </div>
-        )}
-        <section className="panel" hidden={page !== 2}>
+        <div hidden={page !== 2}>
+          <DebugPage host={host} port={port} token={token} paired={paired} connected={connected} clientName={`windows-${navigator.platform || 'desktop'}`} onOpenConnection={() => setPage(1)} />
+        </div>
+        <section className="panel" hidden={page !== 3}>
         <h2>Screen controls</h2>
         <div className="muted small" style={{ marginBottom: 10 }}>
           Tap <b>Start screen share</b> on Android. For remote control, enable DroidBridge in Settings → Accessibility.
@@ -637,7 +636,7 @@ export default function App() {
           Click to tap or drag to swipe on the live screen.
         </div>
         </section>
-        <section className="panel" hidden={page !== 3}>
+        <section className="panel" hidden={page !== 4}>
           <h2>Install an Android app</h2>
           <div className="field">
             <label>APK file</label>
@@ -675,7 +674,7 @@ export default function App() {
             Confirm the installation on Android. You may need to allow DroidBridge to install unknown apps.
           </div>
         </section>
-        <section className="panel" hidden={page !== 4}>
+        <section className="panel" hidden={page !== 5}>
           <h2>Connection history</h2>
           <div className="log">{log.length ? log.join('\n') : 'No activity yet.'}</div>
         </section>

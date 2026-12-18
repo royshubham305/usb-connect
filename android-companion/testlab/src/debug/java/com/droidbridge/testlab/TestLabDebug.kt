@@ -40,4 +40,22 @@ object TestLabDebug {
     }
 
     fun droppedCount(): Long = DroidBridge.droppedCount()
+
+    fun relayLine(): String {
+        val relay = DroidBridge.relayState()
+        val words = when (relay.state) {
+            DroidBridge.RELAY_CONNECTED -> "connected to companion"
+            DroidBridge.RELAY_WAITING_FOR_APPROVAL ->
+                "waiting for approval in the companion app"
+            DroidBridge.RELAY_REVOKED -> "revoked in the companion app"
+            DroidBridge.RELAY_INCOMPATIBLE -> "companion version is not compatible"
+            else -> "companion app not found"
+        }
+        return "Relay: " + words + ". Delivered " + relay.deliveredCount +
+            ", waiting " + relay.waitingCount + "."
+    }
+
+    fun sendNow() {
+        DroidBridge.sendNow()
+    }
 }

@@ -19,4 +19,10 @@ object TestLabDebug {
         "Debug SDK is not included in release builds. Build the debug variant to test crash capture."
 
     fun droppedCount(): Long = 0L
+
+    fun relayLine(): String = "Relay is not included in release builds."
+
+    fun sendNow() {
+        // Release builds send nothing.
+    }
 }

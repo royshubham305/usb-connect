@@ -1,11 +1,15 @@
 package com.droidbridge.companion.debug
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.security.KeyPair
 import java.util.UUID
@@ -28,13 +32,15 @@ data class DebugFrame(
 
 /**
  * Encrypted debug channel sessions for the companion.
- * Only get_status is implemented in this build. Stored event delivery is
- * stage 4 relay work and is reported as not available, never faked.
+ * Read operations over the relay event store: get_status, list_events,
+ * get_event and get_latest_crash. Clearing events is not a channel
+ * operation. It lives in the companion Debug section.
  * Pure JVM logic with an injectable clock for unit tests.
  */
 internal class DebugChannelManager(
     private val secretBytes: () -> ByteArray,
     private val companionVersion: () -> String,
+    private val relay: () -> RelayCore,
     private val now: () -> Long = System::currentTimeMillis
 ) {
     private class Session(
@@ -245,18 +251,17 @@ internal class DebugChannelManager(
             session.responseCache[requestId]?.let { return it }
         }
         val operation = request["operation"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val response = when (operation) {
-            "get_status" -> buildJsonObject {
-                put("requestId", requestId)
-                put("ok", true)
-                put("operation", "get_status")
-                put("companionVersion", companionVersion())
-                put("debugProtocolVersion", DebugCrypto.VERSION)
-                put("sessionExpiresAt", session.expiresAt)
-                put("storedEventCount", null as String?)
-                put("storedEventsNote", "Not available until stage 4 relay.")
-            }.toString()
-            else -> errorResponse(requestId, "Unknown debug operation.")
+        val params = (request["params"] as? JsonObject) ?: JsonObject(emptyMap())
+        val response = try {
+            when (operation) {
+                "get_status" -> statusResponse(requestId, session)
+                "list_events" -> listEventsResponse(requestId, params)
+                "get_event" -> getEventResponse(requestId, params)
+                "get_latest_crash" -> latestCrashResponse(requestId, params)
+                else -> errorResponse(requestId, "Unknown debug operation.")
+            }
+        } catch (_: Exception) {
+            errorResponse(requestId, "Debug operation failed.")
         }
         if (requestId.isNotBlank()) {
             session.responseCache[requestId] = response
@@ -267,6 +272,111 @@ internal class DebugChannelManager(
         }
         return response
     }
+
+    private fun statusResponse(requestId: String, session: Session): String {
+        val core = relay()
+        val stats = core.store.stats()
+        return buildJsonObject {
+            put("requestId", requestId)
+            put("ok", true)
+            put("operation", "get_status")
+            put("companionVersion", companionVersion())
+            put("debugProtocolVersion", DebugCrypto.VERSION)
+            put("sessionExpiresAt", session.expiresAt)
+            put("storedEventCount", stats.storedCount)
+            put("droppedEventCount", stats.droppedCount)
+            put("crashCount", stats.crashCount)
+            put("approvedAppCount", core.registry.approvedCount())
+            put("pendingAppCount", core.registry.pendingCount())
+            put("newestReceiveSequence", stats.newestReceiveSequence)
+        }.toString()
+    }
+
+    private fun listEventsResponse(requestId: String, params: JsonObject): String {
+        val afterSequence = params["afterSequence"]?.jsonPrimitive?.longOrNull ?: 0L
+        val limit = (params["limit"]?.jsonPrimitive?.intOrNull ?: DEFAULT_LIST_LIMIT)
+            .coerceIn(1, MAX_LIST_LIMIT)
+        val packageName = params["packageName"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        val type = params["type"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        if (type != null && type !in RelayEventStore.EVENT_TYPES) {
+            return errorResponse(requestId, "Unknown event type filter.")
+        }
+        // One extra row tells us whether more events wait past this page.
+        val fetched = relay().store.list(
+            afterSequence = afterSequence,
+            limit = limit + 1,
+            packageName = packageName,
+            type = type
+        )
+        val wrappers = mutableListOf<String>()
+        var usedBytes = LIST_RESPONSE_OVERHEAD_BYTES
+        for (event in fetched) {
+            if (wrappers.size >= limit) break
+            val wrapper = wrapperJson(event)
+            val wrapperBytes = wrapper.toByteArray(Charsets.UTF_8).size + 1
+            if (wrappers.isNotEmpty() &&
+                usedBytes + wrapperBytes > MAX_LIST_RESPONSE_BYTES
+            ) {
+                break
+            }
+            wrappers.add(wrapper)
+            usedBytes += wrapperBytes
+        }
+        val hasMore = fetched.size > wrappers.size
+        val nextCursor = if (wrappers.isEmpty()) {
+            afterSequence
+        } else {
+            fetched[wrappers.size - 1].receiveSequence
+        }
+        return buildString {
+            append("{\"requestId\":")
+            append(JsonPrimitive(requestId).toString())
+            append(",\"ok\":true,\"operation\":\"list_events\",\"events\":[")
+            append(wrappers.joinToString(","))
+            append("],\"nextCursor\":")
+            append(nextCursor)
+            append(",\"hasMore\":")
+            append(hasMore)
+            append("}")
+        }
+    }
+
+    private fun getEventResponse(requestId: String, params: JsonObject): String {
+        val eventId = params["eventId"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+            ?: return errorResponse(requestId, "eventId is required.")
+        val event = relay().store.getById(eventId)
+            ?: return errorResponse(requestId, "Event not found.")
+        return buildJsonObject {
+            put("requestId", requestId)
+            put("ok", true)
+            put("operation", "get_event")
+            put("event", Json.parseToJsonElement(wrapperJson(event)))
+        }.toString()
+    }
+
+    private fun latestCrashResponse(requestId: String, params: JsonObject): String {
+        val packageName = params["packageName"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        val event = relay().store.latestCrash(packageName)
+        return buildJsonObject {
+            put("requestId", requestId)
+            put("ok", true)
+            put("operation", "get_latest_crash")
+            if (event == null) {
+                put("event", JsonNull)
+            } else {
+                put("event", Json.parseToJsonElement(wrapperJson(event)))
+            }
+        }.toString()
+    }
+
+    private fun wrapperJson(event: StoredRelayEvent): String = buildJsonObject {
+        put("receiveSequence", event.receiveSequence)
+        put("event", Json.parseToJsonElement(event.eventJson))
+    }.toString()
 
     private fun errorResponse(requestId: String, message: String): String =
         buildJsonObject {
@@ -292,6 +402,10 @@ internal class DebugChannelManager(
 
     companion object {
         const val MAX_FRAME_BYTES: Int = 256 * 1024
+        const val MAX_LIST_RESPONSE_BYTES: Int = 180 * 1024
+        private const val LIST_RESPONSE_OVERHEAD_BYTES = 256
+        private const val DEFAULT_LIST_LIMIT = 20
+        private const val MAX_LIST_LIMIT = 50
         private const val MAX_SESSIONS = 8
         private const val MAX_CACHED_RESPONSES = 16
         private const val PENDING_TTL_MS = 90_000L

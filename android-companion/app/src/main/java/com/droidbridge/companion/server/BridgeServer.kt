@@ -11,6 +11,7 @@ import com.droidbridge.companion.accessibility.BridgeAccessibilityService
 import com.droidbridge.companion.screen.ScreenCapture
 import com.droidbridge.companion.debug.DebugChannelException
 import com.droidbridge.companion.debug.DebugChannelManager
+import com.droidbridge.companion.debug.RelayHub
 import com.droidbridge.companion.debug.DebugCrypto
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
@@ -154,7 +155,8 @@ class BridgeServer(
     val apkStore = ApkStore(context)
     private val debugChannel = DebugChannelManager(
         secretBytes = { pairing.secretBytesForDebug() },
-        companionVersion = { BuildConfig.VERSION_NAME }
+        companionVersion = { BuildConfig.VERSION_NAME },
+        relay = { RelayHub.core(context) }
     )
 
     fun closeDebugSessions() {

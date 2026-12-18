@@ -31,9 +31,162 @@ export interface DebugStatus {
   companionVersion: string;
   debugProtocolVersion: string;
   sessionExpiresAt: number | string;
+  /** Real count from stage 4 phones. Null when an older phone does not report it. */
   storedEventCount: number | null;
-  storedEventsNote: string;
+  droppedEventCount: number | null;
+  crashCount: number | null;
+  approvedAppCount: number | null;
+  pendingAppCount: number | null;
+  newestReceiveSequence: number | null;
+  storedEventsNote?: string;
   [key: string]: unknown;
+}
+
+/** One debug event as recorded by the SDK inside the tested app. */
+export interface DebugEvent {
+  protocol: string;
+  version: string | number;
+  event_id: string;
+  session_id: string;
+  build_id: string;
+  package: string;
+  timestamp: number | string;
+  sequence: number;
+  type: string;
+  severity: string;
+  recovered: boolean;
+  payload: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** An event plus the companion receive sequence, the paging cursor. */
+export interface DebugEventRecord {
+  receiveSequence: number;
+  event: DebugEvent;
+}
+
+export interface ListEventsParams {
+  afterSequence?: number;
+  limit?: number;
+  packageName?: string;
+  type?: string;
+}
+
+export interface ListEventsResult {
+  requestId: string;
+  ok: true;
+  operation: 'list_events';
+  events: DebugEventRecord[];
+  nextCursor: number | null;
+  hasMore: boolean;
+  [key: string]: unknown;
+}
+
+export interface GetEventResult {
+  requestId: string;
+  ok: true;
+  operation: 'get_event';
+  event: DebugEventRecord;
+  [key: string]: unknown;
+}
+
+export interface GetLatestCrashResult {
+  requestId: string;
+  ok: true;
+  operation: 'get_latest_crash';
+  event: DebugEventRecord | null;
+  [key: string]: unknown;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function countOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function normalizeStatus(data: any): DebugStatus {
+  if (
+    typeof data.companionVersion !== 'string' ||
+    (typeof data.debugProtocolVersion !== 'string' && typeof data.debugProtocolVersion !== 'number') ||
+    (typeof data.sessionExpiresAt !== 'number' && typeof data.sessionExpiresAt !== 'string')
+  ) {
+    throw new Error('Unexpected debug status response from the phone.');
+  }
+  return {
+    ...data,
+    debugProtocolVersion: String(data.debugProtocolVersion),
+    storedEventCount: countOrNull(data.storedEventCount),
+    droppedEventCount: countOrNull(data.droppedEventCount),
+    crashCount: countOrNull(data.crashCount),
+    approvedAppCount: countOrNull(data.approvedAppCount),
+    pendingAppCount: countOrNull(data.pendingAppCount),
+    newestReceiveSequence: countOrNull(data.newestReceiveSequence),
+    storedEventsNote: typeof data.storedEventsNote === 'string' ? data.storedEventsNote : undefined
+  } as DebugStatus;
+}
+
+function validateEventRecord(value: unknown): DebugEventRecord {
+  if (!isRecord(value) || typeof value.receiveSequence !== 'number' || !Number.isFinite(value.receiveSequence) || !isRecord(value.event)) {
+    throw new Error('Unexpected debug event response from the phone.');
+  }
+  const event = value.event;
+  if (
+    typeof event.event_id !== 'string' || !event.event_id ||
+    typeof event.package !== 'string' || !event.package ||
+    typeof event.type !== 'string' || !event.type ||
+    (typeof event.timestamp !== 'number' && typeof event.timestamp !== 'string')
+  ) {
+    throw new Error('Unexpected debug event response from the phone.');
+  }
+  return {
+    receiveSequence: value.receiveSequence,
+    event: { ...event, payload: isRecord(event.payload) ? event.payload : {} } as DebugEvent
+  };
+}
+
+function cleanListParams(params: ListEventsParams): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  if (params.afterSequence !== undefined) {
+    if (!Number.isSafeInteger(params.afterSequence) || params.afterSequence < 0) {
+      throw new Error('afterSequence must be a whole number of 0 or more.');
+    }
+    clean.afterSequence = params.afterSequence;
+  }
+  if (params.limit !== undefined) {
+    if (!Number.isSafeInteger(params.limit) || params.limit < 1) {
+      throw new Error('limit must be a whole number of 1 or more.');
+    }
+    clean.limit = params.limit;
+  }
+  if (params.packageName !== undefined) {
+    if (typeof params.packageName !== 'string' || !params.packageName) throw new Error('packageName must not be empty.');
+    clean.packageName = params.packageName;
+  }
+  if (params.type !== undefined) {
+    if (typeof params.type !== 'string' || !params.type) throw new Error('type must not be empty.');
+    clean.type = params.type;
+  }
+  return clean;
+}
+
+function normalizeListResult(data: any): ListEventsResult {
+  if (!Array.isArray(data.events) || typeof data.hasMore !== 'boolean') {
+    throw new Error('Unexpected debug event list response from the phone.');
+  }
+  if (data.nextCursor !== undefined && data.nextCursor !== null && typeof data.nextCursor !== 'number') {
+    throw new Error('Unexpected debug event list response from the phone.');
+  }
+  const events = data.events.map(validateEventRecord);
+  return {
+    ...data,
+    events,
+    nextCursor: data.nextCursor === undefined
+      ? (events.length ? events[events.length - 1].receiveSequence : null)
+      : data.nextCursor,
+    hasMore: data.hasMore
+  } as ListEventsResult;
 }
 
 export type DebugTransport = (path: string, payload: unknown) => Promise<any>;
@@ -385,7 +538,7 @@ export class DebugChannelClient {
     };
   }
 
-  private async getStatusOnce(): Promise<DebugStatus> {
+  private async requestOnce(operation: string, params: Record<string, unknown>): Promise<any> {
     if (!this.session || (this.session.expiresAtMs !== null && Date.now() > this.session.expiresAtMs - 5000)) {
       this.dropSession();
       this.session = await this.handshake();
@@ -398,7 +551,7 @@ export class DebugChannelClient {
       session.sessionId,
       'client',
       session.clientSequence,
-      JSON.stringify({ requestId, operation: 'get_status' })
+      JSON.stringify({ requestId, operation, params })
     );
     const responseFrame = await this.transport('/api/debug/request', frame);
     if (!responseFrame || typeof responseFrame !== 'object') {
@@ -413,26 +566,68 @@ export class DebugChannelClient {
     } catch {
       throw new Error('Invalid debug response from the phone.');
     }
-    if (!data || data.requestId !== requestId || data.operation !== 'get_status' || data.ok !== true) {
-      throw new Error('Unexpected debug status response from the phone.');
+    if (!data || data.requestId !== requestId || data.operation !== operation) {
+      throw new Error('Unexpected debug response from the phone.');
     }
-    return data as DebugStatus;
+    if (data.ok === false) {
+      throw new Error(typeof data.error === 'string' && data.error ? data.error : 'The phone refused the debug request.');
+    }
+    if (data.ok !== true) {
+      throw new Error('Unexpected debug response from the phone.');
+    }
+    return data;
   }
 
   /**
-   * get_status is read only, so one retry with a fresh handshake is safe after
-   * any failure. The retry never reuses a sequence or a session.
+   * Every debug operation here is read only, so one retry with a fresh
+   * handshake is safe after any failure. The retry never reuses a sequence
+   * or a session, and the first error is the one reported.
    */
-  async getStatus(): Promise<DebugStatus> {
+  private async request<T>(
+    operation: string,
+    params: Record<string, unknown>,
+    normalize: (data: any) => T
+  ): Promise<T> {
     try {
-      return await this.getStatusOnce();
+      return normalize(await this.requestOnce(operation, params));
     } catch (firstError) {
       this.dropSession();
       try {
-        return await this.getStatusOnce();
+        return normalize(await this.requestOnce(operation, params));
       } catch {
         throw firstError instanceof Error ? firstError : new Error(String(firstError));
       }
     }
+  }
+
+  async getStatus(): Promise<DebugStatus> {
+    return this.request('get_status', {}, normalizeStatus);
+  }
+
+  async listEvents(params: ListEventsParams = {}): Promise<ListEventsResult> {
+    return this.request('list_events', cleanListParams(params), normalizeListResult);
+  }
+
+  async getEvent(eventId: string): Promise<GetEventResult> {
+    if (typeof eventId !== 'string' || !eventId) throw new Error('eventId must not be empty.');
+    return this.request('get_event', { eventId }, data => ({
+      ...data,
+      event: validateEventRecord(data.event)
+    }) as GetEventResult);
+  }
+
+  async getLatestCrash(packageName?: string): Promise<GetLatestCrashResult> {
+    const params: Record<string, unknown> = {};
+    if (packageName !== undefined) {
+      if (typeof packageName !== 'string' || !packageName) throw new Error('packageName must not be empty.');
+      params.packageName = packageName;
+    }
+    return this.request('get_latest_crash', params, data => {
+      if (!('event' in data)) throw new Error('Unexpected debug crash response from the phone.');
+      return {
+        ...data,
+        event: data.event === null ? null : validateEventRecord(data.event)
+      } as GetLatestCrashResult;
+    });
   }
 }

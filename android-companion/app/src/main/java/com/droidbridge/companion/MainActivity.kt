@@ -20,6 +20,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.droidbridge.companion.databinding.ActivityMainBinding
+import com.droidbridge.companion.debug.ApproveOutcome
+import com.droidbridge.companion.debug.RelayAppEntry
+import com.droidbridge.companion.debug.RelayAppState
+import com.droidbridge.companion.debug.RelayHub
+import com.google.android.material.button.MaterialButton
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import com.droidbridge.companion.screen.ScreenCapture
 import com.droidbridge.companion.screen.ScreenCaptureService
 import com.droidbridge.companion.service.BridgeForegroundService
@@ -37,6 +48,8 @@ class MainActivity : ComponentActivity() {
         while (amount >= 1000 && unit < units.lastIndex) { amount /= 1000; unit++ }
         return if (unit == 0) "$value B" else String.format(Locale.getDefault(), "%.1f %s", amount, units[unit])
     }
+
+    private var debugSignature: String = ""
 
     private var fileRecipient: String? = null
     private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -163,6 +176,25 @@ class MainActivity : ComponentActivity() {
             ScreenCaptureService.stop(this)
             binding.screenStatusText.text = "Share your phone screen with the paired PC."
         }
+        binding.clearDebugEventsButton.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Clear stored events")
+                .setMessage("Delete every stored debug event from this phone? Approvals stay as they are.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear") { _, _ ->
+                    lifecycleScope.launch {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                RelayHub.core(this@MainActivity).store.clear()
+                            } catch (_: Exception) {
+                            }
+                        }
+                        refreshDebugSection(force = true)
+                    }
+                }
+                .show()
+        }
+        refreshDebugSection(force = true)
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -204,6 +236,12 @@ class MainActivity : ComponentActivity() {
                 launch {
                     BridgeForegroundService.lastApkStatus.collect { status ->
                         binding.lastApkText.text = status
+                    }
+                }
+                launch {
+                    while (true) {
+                        refreshDebugSection()
+                        delay(2000)
                     }
                 }
                 launch {
@@ -259,6 +297,173 @@ class MainActivity : ComponentActivity() {
         if (!BridgeForegroundService.running.value) {
             ensureNotificationPermission()
             BridgeForegroundService.start(this)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::binding.isInitialized) refreshDebugSection(force = true)
+    }
+
+    private fun refreshDebugSection(force: Boolean = false) {
+        val core = try {
+            RelayHub.core(this)
+        } catch (_: Exception) {
+            binding.debugTotalsText.text = "Debug storage is not available right now."
+            return
+        }
+        val entries = try {
+            core.registry.entries()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val stats = try {
+            core.store.stats()
+        } catch (_: Exception) {
+            null
+        }
+        val signature = entries.toString() + "|" + stats.toString()
+        if (!force && signature == debugSignature) return
+        debugSignature = signature
+        binding.debugTotalsText.text = if (stats == null) {
+            "Stored events could not be read."
+        } else {
+            "Stored events: " + stats.storedCount +
+                ". Dropped by limit: " + stats.droppedCount + "."
+        }
+        val container = binding.debugAppsContainer
+        container.removeAllViews()
+        if (entries.isEmpty()) {
+            container.addView(debugBodyText(
+                "No app has connected yet. An app using the DroidBridge debug SDK " +
+                    "will appear here and wait for your approval. Events can include " +
+                    "log text from the app."
+            ))
+            return
+        }
+        for (entry in entries) {
+            container.addView(debugAppRow(entry, stats?.perPackage?.get(entry.packageName)))
+        }
+    }
+
+    private fun debugAppRow(
+        entry: RelayAppEntry,
+        packageStats: com.droidbridge.companion.debug.RelayPackageStats?
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(0, 18, 0, 6)
+        }
+        row.addView(TextView(this).apply {
+            text = entry.appLabel
+            textSize = 16f
+            setTextColor(android.graphics.Color.parseColor("#12203D"))
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        row.addView(debugBodyText(entry.packageName))
+        when (entry.state) {
+            RelayAppState.PENDING -> {
+                row.addView(debugBodyText(
+                    "Waiting for approval. Events can include log text from this app."
+                ))
+                row.addView(debugButtonRow(
+                    "Approve" to { approveDebugApp(entry) },
+                    "Reject" to { revokeDebugApp(entry) }
+                ))
+            }
+            RelayAppState.APPROVED -> {
+                val count = packageStats?.eventCount ?: 0
+                val crashes = packageStats?.crashCount ?: 0
+                val last = packageStats?.lastReceivedAt?.takeIf { it > 0 }
+                val lastText = if (last == null) {
+                    "No events yet."
+                } else {
+                    "Last event " + SimpleDateFormat("d MMM HH:mm", Locale.US)
+                        .format(Date(last)) + "."
+                }
+                row.addView(debugBodyText(
+                    "Approved. Events: " + count + ". Crashes: " + crashes + ". " + lastText
+                ))
+                row.addView(debugButtonRow(
+                    "Revoke" to { revokeDebugApp(entry) }
+                ))
+            }
+            RelayAppState.REVOKED -> {
+                row.addView(debugBodyText(
+                    "Revoked. This app cannot send events until you approve it again."
+                ))
+                row.addView(debugButtonRow(
+                    "Approve" to { approveDebugApp(entry) }
+                ))
+            }
+        }
+        return row
+    }
+
+    private fun debugBodyText(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        setTextColor(android.graphics.Color.parseColor("#52627C"))
+        setPadding(0, 6, 0, 0)
+    }
+
+    private fun debugButtonRow(vararg actions: Pair<String, () -> Unit>): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        for ((label, action) in actions) {
+            row.addView(MaterialButton(this).apply {
+                text = label
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+                setOnClickListener { action() }
+            })
+        }
+        return row
+    }
+
+    private fun approveDebugApp(entry: RelayAppEntry) {
+        lifecycleScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                try {
+                    RelayHub.core(this@MainActivity).registry
+                        .approve(entry.packageName, entry.certDigest)
+                } catch (_: Exception) {
+                    ApproveOutcome.NOT_FOUND
+                }
+            }
+            if (outcome == ApproveOutcome.APPROVED_FULL) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Too many approved apps. Revoke one first.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            refreshDebugSection(force = true)
+        }
+    }
+
+    private fun revokeDebugApp(entry: RelayAppEntry) {
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    RelayHub.core(this@MainActivity).registry
+                        .revoke(entry.packageName, entry.certDigest)
+                } catch (_: Exception) {
+                }
+            }
+            refreshDebugSection(force = true)
         }
     }
 

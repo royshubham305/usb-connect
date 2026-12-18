@@ -54,6 +54,15 @@
         </service>
 
         <provider
+            android:name=".debug.DebugRelayProvider"
+            android:authorities="${applicationId}.debugrelay"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.droidbridge.action.DEBUG_RELAY" />
+            </intent-filter>
+        </provider>
+
+        <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
             android:exported="false"

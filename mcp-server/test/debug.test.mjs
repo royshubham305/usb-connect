@@ -162,6 +162,7 @@ test('mock phone handshake and get_status, session reused', async t => {
       session.clientGuard.accept(body.sequence);
       const request = JSON.parse(decryptFrame(session.clientToPhone, body.sessionId, 'client', body));
       assert.equal(request.operation, 'get_status');
+      assert.deepEqual(request.params, {});
       session.phoneSequence += 1;
       return send(encryptFrame(session.phoneToClient, body.sessionId, 'phone', session.phoneSequence, JSON.stringify({
         requestId: request.requestId,
@@ -183,6 +184,9 @@ test('mock phone handshake and get_status, session reused', async t => {
   const first = await client.getStatus(target);
   assert.equal(first.companionVersion, 'mock');
   assert.equal(first.storedEventCount, null);
+  assert.equal(first.droppedEventCount, null);
+  assert.equal(first.crashCount, null);
+  assert.equal(first.newestReceiveSequence, null);
   const second = await client.getStatus(target);
   assert.equal(second.ok, true);
   assert.equal(handshakes, 1, 'session should be reused');
@@ -194,4 +198,209 @@ test('mock phone handshake and get_status, session reused', async t => {
     wrongClient.getStatus({ ...target, setupKey: Buffer.from('09876543210987654321') }),
     /Phone proof mismatch/,
   );
+});
+
+// Simulation only, same mock phone approach as above. It proves request
+// shapes and response handling in the MCP client, not phone behaviour.
+const sampleRecord = (id, receiveSequence, type = 'crash') => ({
+  receiveSequence,
+  event: {
+    protocol: 'droidbridge-debug',
+    version: 1,
+    event_id: id,
+    session_id: 'session-a',
+    build_id: 'build-a',
+    package: 'com.example.app',
+    timestamp: 1766000000000,
+    sequence: receiveSequence,
+    type,
+    severity: 'error',
+    recovered: true,
+    payload: {
+      message: 'Boom',
+      stackTrace: 'java.lang.RuntimeException: Boom\n\tat com.example.app.Main.crash(Main.kt:10)',
+    },
+  },
+});
+
+async function makeMockPhone(t, respond) {
+  const requests = [];
+  let handshakes = 0;
+  const sessions = new Map();
+  const phone = createServer(async (req, res) => {
+    const send = (data, status = 200) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    if (req.headers.authorization !== 'Bearer test-token') return send({ ok: false, error: 'Unauthorized' }, 401);
+    const body = JSON.parse(raw || '{}');
+    if (req.url === '/debug/handshake/start') {
+      handshakes++;
+      const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+      const phonePublicKey = keys.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+      const phoneNonce = randomBytes(32);
+      const sessionId = 'mock-session-' + handshakes;
+      const transcript = buildTranscript({
+        clientName: body.clientName,
+        clientPublicKey: body.publicKey,
+        clientNonce: body.nonce,
+        phonePublicKey,
+        phoneNonce: phoneNonce.toString('base64'),
+        sessionId,
+      });
+      const shared = diffieHellman({
+        privateKey: keys.privateKey,
+        publicKey: nodeCreatePublicKey({ key: Buffer.from(body.publicKey, 'base64'), format: 'der', type: 'spki' }),
+      });
+      const derived = deriveSessionKeys(shared, Buffer.from(body.nonce, 'base64'), phoneNonce, sessionId);
+      sessions.set(sessionId, { transcript, ...derived, phoneSequence: 0, clientGuard: new SequenceGuard(), active: false });
+      return send({
+        ok: true,
+        version: '1',
+        sessionId,
+        publicKey: phonePublicKey,
+        nonce: phoneNonce.toString('base64'),
+        proof: proofFor(secret, 'phone', transcript),
+        expiresAt: Date.now() + 3600000,
+      });
+    }
+    if (req.url === '/debug/handshake/finish') {
+      const session = sessions.get(body.sessionId);
+      if (!session || !verifyProof(secret, 'client', session.transcript, body.proof)) {
+        return send({ ok: false, error: 'Bad proof' }, 401);
+      }
+      session.active = true;
+      return send({ ok: true, sessionId: body.sessionId, expiresAt: Date.now() + 3600000 });
+    }
+    if (req.url === '/debug/request') {
+      const session = sessions.get(body.sessionId);
+      if (!session?.active) return send({ ok: false, error: 'No session' }, 401);
+      session.clientGuard.accept(body.sequence);
+      const request = JSON.parse(decryptFrame(session.clientToPhone, body.sessionId, 'client', body));
+      requests.push(request);
+      session.phoneSequence += 1;
+      return send(encryptFrame(session.phoneToClient, body.sessionId, 'phone', session.phoneSequence, JSON.stringify({
+        requestId: request.requestId,
+        ok: true,
+        operation: request.operation,
+        ...respond(request),
+      })));
+    }
+    return send({ ok: false, error: 'Not found' }, 404);
+  });
+  await new Promise(r => phone.listen(0, '127.0.0.1', r));
+  t.after(() => phone.close());
+  return {
+    client: new DebugChannelClient('opencode-mcp'),
+    target: { host: '127.0.0.1', port: phone.address().port, token: 'test-token', setupKey: secret },
+    requests,
+    handshakes: () => handshakes,
+  };
+}
+
+test('mock phone status counts, list, get and latest crash', async t => {
+  const phone = await makeMockPhone(t, request => {
+    if (request.operation === 'get_status') {
+      return {
+        companionVersion: 'mock',
+        debugProtocolVersion: '1',
+        sessionExpiresAt: Date.now() + 3600000,
+        storedEventCount: 3,
+        droppedEventCount: 1,
+        crashCount: 2,
+        approvedAppCount: 1,
+        pendingAppCount: 0,
+        newestReceiveSequence: 9,
+      };
+    }
+    if (request.operation === 'list_events') {
+      return {
+        events: [sampleRecord('evt-1', 7), sampleRecord('evt-2', 9, 'log')],
+        nextCursor: 9,
+        hasMore: true,
+      };
+    }
+    if (request.operation === 'get_event') return { event: sampleRecord(request.params.eventId, 7) };
+    if (request.operation === 'get_latest_crash') {
+      return { event: request.params.packageName === 'com.example.none' ? null : sampleRecord('evt-1', 7) };
+    }
+    throw new Error('Unexpected operation ' + request.operation);
+  });
+
+  const status = await phone.client.getStatus(phone.target);
+  assert.equal(status.storedEventCount, 3);
+  assert.equal(status.droppedEventCount, 1);
+  assert.equal(status.crashCount, 2);
+  assert.equal(status.approvedAppCount, 1);
+  assert.equal(status.pendingAppCount, 0);
+  assert.equal(status.newestReceiveSequence, 9);
+
+  const page = await phone.client.listEvents(phone.target, {
+    afterSequence: 5,
+    limit: 2,
+    packageName: 'com.example.app',
+    type: 'crash',
+  });
+  assert.equal(page.events.length, 2);
+  assert.equal(page.events[0].event.event_id, 'evt-1');
+  assert.equal(page.nextCursor, 9);
+  assert.equal(page.hasMore, true);
+
+  const all = await phone.client.listEvents(phone.target);
+  assert.equal(all.events.length, 2);
+
+  const one = await phone.client.getEvent(phone.target, 'evt-1');
+  assert.equal(one.event.receiveSequence, 7);
+  assert.match(one.event.event.payload.stackTrace, /Main\.crash/);
+
+  const crash = await phone.client.getLatestCrash(phone.target);
+  assert.equal(crash.event.event.event_id, 'evt-1');
+  const none = await phone.client.getLatestCrash(phone.target, 'com.example.none');
+  assert.equal(none.event, null);
+
+  assert.deepEqual(
+    phone.requests.map(r => [r.operation, r.params]),
+    [
+      ['get_status', {}],
+      ['list_events', { afterSequence: 5, limit: 2, packageName: 'com.example.app', type: 'crash' }],
+      ['list_events', {}],
+      ['get_event', { eventId: 'evt-1' }],
+      ['get_latest_crash', {}],
+      ['get_latest_crash', { packageName: 'com.example.none' }],
+    ],
+  );
+  assert.equal(phone.handshakes(), 1, 'session should be reused across operations');
+});
+
+test('mock phone error reply passes through, malformed replies rejected', async t => {
+  let mode = 'missing';
+  const phone = await makeMockPhone(t, () => {
+    if (mode === 'missing') return { ok: false, error: 'Event not found.' };
+    if (mode === 'badList') return { events: 'nope', nextCursor: null, hasMore: false };
+    if (mode === 'badRecord') return { event: { receiveSequence: 'seven', event: {} } };
+    if (mode === 'badCrash') return {};
+    throw new Error('Unexpected mode ' + mode);
+  });
+
+  await assert.rejects(phone.client.getEvent(phone.target, 'missing-id'), /Event not found\./);
+  assert.equal(
+    phone.requests.filter(r => r.operation === 'get_event').length,
+    2,
+    'read operations retry once with a fresh session',
+  );
+
+  mode = 'badList';
+  await assert.rejects(phone.client.listEvents(phone.target, { limit: 5 }), /event list/);
+  mode = 'badRecord';
+  await assert.rejects(phone.client.getEvent(phone.target, 'evt-1'), /debug event/);
+  mode = 'badCrash';
+  await assert.rejects(phone.client.getLatestCrash(phone.target), /debug crash/);
+
+  const before = phone.requests.length;
+  await assert.rejects(phone.client.listEvents(phone.target, { limit: 0 }), /limit/);
+  await assert.rejects(phone.client.listEvents(phone.target, { afterSequence: -1 }), /afterSequence/);
+  await assert.rejects(phone.client.getEvent(phone.target, ''), /eventId/);
+  assert.equal(phone.requests.length, before, 'invalid params must not reach the phone');
 });

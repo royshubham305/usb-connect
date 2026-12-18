@@ -51,5 +51,12 @@
             <TextView style="@style/Heading" android:layout_marginTop="14dp" android:text="Activity"/>
             <TextView android:id="@+id/logText" style="@style/Body" android:fontFamily="monospace" android:textSize="12sp" android:textIsSelectable="true"/>
         </LinearLayout>
+
+        <LinearLayout style="@style/Card">
+            <TextView style="@style/Heading" android:text="Debug apps"/>
+            <TextView android:id="@+id/debugTotalsText" style="@style/Body"/>
+            <LinearLayout android:id="@+id/debugAppsContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
+            <com.google.android.material.button.MaterialButton android:id="@+id/clearDebugEventsButton" style="@style/Action.Soft" android:text="Clear stored events"/>
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

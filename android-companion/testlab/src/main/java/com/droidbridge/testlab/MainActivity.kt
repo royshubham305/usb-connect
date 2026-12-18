@@ -2,6 +2,8 @@ package com.droidbridge.testlab
 
 import android.app.Activity
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -17,6 +19,14 @@ class MainActivity : Activity() {
     private lateinit var listView: ListView
     private lateinit var detailView: TextView
     private lateinit var adapter: ArrayAdapter<String>
+    private lateinit var relayView: TextView
+    private val handler = Handler(Looper.getMainLooper())
+    private val periodicRefresh = object : Runnable {
+        override fun run() {
+            refresh()
+            handler.postDelayed(this, 3000)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,6 +81,19 @@ class MainActivity : Activity() {
             text = "Refresh events"
             setOnClickListener { refresh() }
         })
+        root.addView(Button(this).apply {
+            text = "Send now"
+            setOnClickListener {
+                TestLabDebug.sendNow()
+                handler.postDelayed({ refresh() }, 800)
+            }
+        })
+
+        relayView = TextView(this).apply {
+            textSize = 14f
+            setPadding(0, 20, 0, 0)
+        }
+        root.addView(relayView)
 
         statusView = TextView(this).apply {
             textSize = 14f
@@ -113,7 +136,16 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (::adapter.isInitialized) refresh()
+        if (::adapter.isInitialized) {
+            refresh()
+            handler.removeCallbacks(periodicRefresh)
+            handler.postDelayed(periodicRefresh, 3000)
+        }
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(periodicRefresh)
+        super.onPause()
     }
 
     private fun refresh() {
@@ -123,6 +155,9 @@ class MainActivity : Activity() {
         adapter.notifyDataSetChanged()
         statusView.text = "Stored events: " + rows.size +
             ". Dropped by store limit: " + TestLabDebug.droppedCount() + "."
+        if (::relayView.isInitialized) {
+            relayView.text = TestLabDebug.relayLine()
+        }
     }
 
     private fun triggerTestCrash() {

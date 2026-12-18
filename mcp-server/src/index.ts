@@ -140,7 +140,7 @@ async function apiGetBytes(p: string, auth = false): Promise<{ bytes: Buffer; co
   return { bytes: arr, contentType: res.headers.get('content-type') || 'application/octet-stream' };
 }
 
-const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.1' });
+const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.3' });
 
 function ok(data: any) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
@@ -272,17 +272,50 @@ server.tool('input_text', 'Type text into the currently focused field. Requires 
   text: z.string()
 }, async ({ text }) => { try { return ok(await apiPost('/input/text', { text }, true)); } catch (e: any) { return err(e); } });
 
-server.tool('get_debug_status', 'Check the encrypted debug channel status on the phone. Requires automatic pairing setup. Returns companion and debug protocol versions, session expiry, and the stored events note. Stored event counts are not available yet.', {}, async () => {
+async function debugTarget() {
+  if (pending) throw new Error('Finish pairing on the phone before using device tools.');
+  const key = setupKey;
+  if (!key || key.length !== 20) {
+    throw new Error('Automatic pairing setup is required for the debug channel. A manual code is not enough. Run start_auto_pair first.');
+  }
+  const target = await resolveHost();
+  // Ensure the bearer token is valid first, renewing it through the existing flow if needed.
+  await jsonResponse(await request('/device/info', {}, true, 10000, target));
+  const token = cachedToken;
+  if (!token) throw new Error('Session missing or expired. Use start_auto_pair or pair.');
+  return { host: target.host, port: target.port, token, setupKey: key };
+}
+
+server.tool('get_debug_status', 'Check the encrypted debug channel status on the phone. Requires automatic pairing setup. Returns companion and debug protocol versions, session expiry, stored, dropped and crash event counts, approved and pending app counts, and the newest receive sequence.', {}, async () => {
   try {
-    if (pending) throw new Error('Finish pairing on the phone before using device tools.');
-    if (!setupKey || setupKey.length !== 20) {
-      throw new Error('Automatic pairing setup is required for the debug channel. A manual code is not enough. Run start_auto_pair first.');
-    }
-    const target = await resolveHost();
-    // Ensure the bearer token is valid first, renewing it through the existing flow if needed.
-    await jsonResponse(await request('/device/info', {}, true, 10000, target));
-    if (!cachedToken) throw new Error('Session missing or expired. Use start_auto_pair or pair.');
-    return ok(await debugClient.getStatus({ host: target.host, port: target.port, token: cachedToken, setupKey }));
+    return ok(await debugClient.getStatus(await debugTarget()));
+  } catch (e: any) { return err(e); }
+});
+
+server.tool('get_latest_crash', 'Read the newest crash event stored on the phone over the encrypted debug channel, with its full stack trace in the payload. Requires automatic pairing setup. Returns a null event when no crash is stored. Pass packageName to limit the search to one app.', {
+  packageName: z.string().min(1).optional().describe('Only return a crash from this app package')
+}, async ({ packageName }) => {
+  try {
+    return ok(await debugClient.getLatestCrash(await debugTarget(), packageName));
+  } catch (e: any) { return err(e); }
+});
+
+server.tool('list_debug_events', 'List debug events stored on the phone over the encrypted debug channel, oldest first, paged by receive sequence. Requires automatic pairing setup. Pass nextCursor from the previous reply as afterSequence to read the next page while hasMore is true.', {
+  afterSequence: z.number().int().min(0).optional().describe('Return events received after this sequence number'),
+  limit: z.number().int().min(1).optional().describe('Most events to return in one page, the phone may return fewer to fit one reply'),
+  packageName: z.string().min(1).optional().describe('Only return events from this app package'),
+  type: z.string().min(1).optional().describe('Only return events of this type, for example crash or log')
+}, async (args) => {
+  try {
+    return ok(await debugClient.listEvents(await debugTarget(), args));
+  } catch (e: any) { return err(e); }
+});
+
+server.tool('get_debug_event', 'Read one debug event stored on the phone by its event ID over the encrypted debug channel. Requires automatic pairing setup.', {
+  eventId: z.string().min(1).describe('Event ID from list_debug_events or get_latest_crash')
+}, async ({ eventId }) => {
+  try {
+    return ok(await debugClient.getEvent(await debugTarget(), eventId));
   } catch (e: any) { return err(e); }
 });
 
