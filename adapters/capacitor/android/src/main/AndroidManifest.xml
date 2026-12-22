@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- No permissions, providers or activities. The debug SDK brings
+         its own start provider in debug builds through the host app
+         debugImplementation line, and nothing of it exists in release. -->
+</manifest>

@@ -14,7 +14,7 @@ Keep `~/.droidbridge-mcp.json` private. It contains a session token and, after a
 
 ## Tools
 
-22 tools in total.
+23 tools in total in local alpha 8 source.
 
 Pairing and device: `pair`, `start_auto_pair`, `connection_status`, `list_devices`, `get_device_info`.
 
@@ -86,3 +86,7 @@ Add a stdio MCP server pointing at the built entry. Example (adjust the absolute
 - Keep the laptop connected to the phone's hotspot.
 - `DROIDBRIDGE_HOST` is optional (auto-discovery). Set it if you want a fixed address.
 - Leave DROIDBRIDGE_TOKEN unset for automatic pairing. An explicit token overrides the saved setup.
+
+## Agent test plans
+
+`run_debug_test_plan` runs ordered launch, wait, assert no event, snapshot and count assertion steps, stops at the first failure, and returns a report. Example plan: `docs/examples/agent-test-plan.json` in the repo root. No event in a window is evidence for that window only.

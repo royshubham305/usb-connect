@@ -1,0 +1,10 @@
+{
+  "name": "Test Lab smoke",
+  "packageName": "com.droidbridge.testlab",
+  "steps": [
+    { "kind": "launch", "packageName": "com.droidbridge.testlab" },
+    { "kind": "waitForEvent", "types": ["HELLO", "LIFECYCLE"], "timeoutSeconds": 30 },
+    { "kind": "assertNoEvent", "types": ["CRASH", "FREEZE"], "timeoutSeconds": 10 },
+    { "kind": "snapshot" }
+  ]
+}

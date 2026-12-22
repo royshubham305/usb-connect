@@ -1,0 +1,27 @@
+name: droidbridge_debug
+description: >-
+  Debug only Flutter adapter for the DroidBridge debug SDK on Android.
+  Logs, handled Dart errors, relay state, performance toggle and manual
+  network records, with a safe no op when the SDK is absent.
+version: 0.3.0-alpha.8
+homepage: https://github.com/royshubham305/usb-connect
+repository: https://github.com/royshubham305/usb-connect
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.19.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.droidbridge.flutter
+        pluginClass: DroidBridgeDebugPlugin

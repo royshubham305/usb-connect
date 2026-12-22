@@ -36,7 +36,7 @@ android {
 dependencies {
     // The one line. Debug builds only, so the release APK of this app
     // contains no SDK code at all. Pin the exact alpha version.
-    debugImplementation("com.github.royshubham305.usb-connect:droidbridge-debug:0.3.0-alpha.7")
+    debugImplementation("com.github.royshubham305.usb-connect:droidbridge-debug:0.3.0-alpha.8")
 }
 
 // Setup check. Fails the build if any SDK class leaked into the

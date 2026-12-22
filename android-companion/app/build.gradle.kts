@@ -12,8 +12,8 @@ android {
         applicationId = "com.droidbridge.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.3.0-alpha.7"
+        versionCode = 10
+        versionName = "0.3.0-alpha.8"
     }
 
     buildTypes {

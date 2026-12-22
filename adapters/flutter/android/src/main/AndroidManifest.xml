@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- No permissions, no components. The debug SDK brings its own
+         manifest entries in debug builds of the host app, and this
+         shim needs nothing of its own. -->
+</manifest>

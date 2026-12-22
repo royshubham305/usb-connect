@@ -1,0 +1,74 @@
+// DroidBridge Flutter adapter, Android side.
+//
+// The debug SDK is a compileOnly dependency here, never implementation.
+// A Flutter plugin is always part of the host app, release builds
+// included, so an implementation dependency would leak the SDK into
+// every release APK. compileOnly only puts the coordinate on this
+// library compile classpath. Nothing from it is packaged, and the
+// Kotlin code reaches the SDK by reflection, so this library contains
+// no SDK class references at all.
+//
+// The host app is what brings the SDK in, with debugImplementation in
+// its own app module. That is the line that keeps the SDK in debug
+// builds only. See the README for the exact setup.
+
+group = "com.droidbridge.flutter"
+version = "0.3.0-alpha.8"
+
+buildscript {
+    ext.kotlin_version = "2.0.20"
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath "com.android.tools.build:gradle:8.5.2"
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
+    }
+}
+
+rootProject.allprojects {
+    repositories {
+        google()
+        mavenCentral()
+        // No JitPack here on purpose. Modern Flutter hosts declare
+        // repositories in settings.gradle and may reject project level
+        // ones. The host adds JitPack there, which resolves both the
+        // compileOnly coordinate below and its own debugImplementation
+        // line. See the README setup steps.
+    }
+}
+
+apply plugin: "com.android.library"
+apply plugin: "kotlin-android"
+
+android {
+    namespace = "com.droidbridge.flutter"
+    compileSdk = 35
+
+    defaultConfig {
+        minSdk = 26
+        consumerProguardFiles("consumer-rules.pro")
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    sourceSets {
+        main.java.srcDirs += "src/main/kotlin"
+    }
+}
+
+dependencies {
+    // Compile time only, for the coordinate record and future typed
+    // checks. The bridge code itself uses reflection, so removing this
+    // line would still compile. It must never become implementation
+    // or api, that would ship the debug SDK in release builds.
+    compileOnly("com.github.royshubham305.usb-connect:droidbridge-debug:0.3.0-alpha.8")
+}

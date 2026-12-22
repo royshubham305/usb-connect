@@ -1,0 +1,74 @@
+// DroidBridge React Native adapter, Android library.
+//
+// Both dependencies are compileOnly on purpose:
+//   react-android: the host app provides its own React Native.
+//   droidbridge-debug: the host app adds the SDK with
+//     debugImplementation, so release builds contain no SDK code.
+//     This adapter only reaches the SDK by reflection at runtime,
+//     and quietly does nothing when the SDK class is absent.
+// Because the SDK coordinate must still resolve at compile time,
+// the host build needs the JitPack repository, which it already
+// needs for the debugImplementation line. See the README.
+
+buildscript {
+    ext.safeExtGet = { prop, fallback ->
+        rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
+    }
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath "com.android.tools.build:gradle:8.7.3"
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:${safeExtGet('kotlinVersion', '2.0.21')}"
+    }
+}
+
+apply plugin: "com.android.library"
+apply plugin: "kotlin-android"
+
+android {
+    namespace "com.droidbridge.reactnative"
+    compileSdkVersion safeExtGet('compileSdkVersion', 35)
+
+    defaultConfig {
+        minSdkVersion safeExtGet('minSdkVersion', 24)
+        targetSdkVersion safeExtGet('targetSdkVersion', 35)
+        versionCode 1
+        versionName "0.3.0-alpha.8"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+}
+
+repositories {
+    google()
+    mavenCentral()
+    maven { url "https://jitpack.io" }
+}
+
+dependencies {
+    // Pinned only for compiling this adapter. The classes used here
+    // (ReactContextBaseJavaModule, ReactPackage, Promise,
+    // WritableNativeMap) are stable across React Native versions,
+    // and at runtime the host app's own React Native is what loads.
+    compileOnly "com.facebook.react:react-android:0.76.0"
+
+    // Compile time reference for the documented SDK coordinate.
+    // Never packaged into the host app from here, and never linked
+    // directly: DroidBridgeReflection looks the SDK up by name.
+    compileOnly "com.github.royshubham305.usb-connect:droidbridge-debug:0.3.0-alpha.8"
+}

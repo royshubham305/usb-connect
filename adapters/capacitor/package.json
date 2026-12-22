@@ -1,0 +1,49 @@
+{
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  },
+  "description": "Capacitor adapter for the DroidBridge debug SDK. Logs, JavaScript errors, relay state and network records from a Capacitor app into the DroidBridge companion, desktop and MCP debug loop. Debug builds only, release builds carry no SDK code.",
+  "devDependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "typescript": "^5.0.0"
+  },
+  "files": [
+    "android/src/main/",
+    "android/build.gradle",
+    "android/proguard-rules.pro",
+    "dist/",
+    "src/",
+    "example/",
+    "README.md"
+  ],
+  "keywords": [
+    "capacitor",
+    "droidbridge",
+    "debug",
+    "crash",
+    "android"
+  ],
+  "license": "MIT",
+  "main": "dist/esm/index.js",
+  "module": "dist/esm/index.js",
+  "name": "@droidbridge/capacitor",
+  "peerDependencies": {
+    "@capacitor/core": "^6.0.0 || ^7.0.0"
+  },
+  "repository": {
+    "directory": "adapters/capacitor",
+    "type": "git",
+    "url": "https://github.com/royshubham305/usb-connect.git"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "types": "dist/esm/index.d.ts",
+  "version": "0.3.0-alpha.8",
+  "type": "module"
+}

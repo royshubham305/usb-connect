@@ -8,7 +8,7 @@
       <Directory Id="Programs" Name="Programs">
         <Directory Id="INSTALLFOLDER" Name="DroidBridge">
           <Component Id="DroidBridgeApp" Guid="B4B3D7F6-F6F9-4FA8-8A94-7C3120DCB458">
-            <File Id="BridgeExe" Source="release\DroidBridge-0.3.0-alpha.7.exe" Name="DroidBridge.exe"/>
+            <File Id="BridgeExe" Source="release\DroidBridge-0.3.0-alpha.8.exe" Name="DroidBridge.exe"/>
             <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="DroidBridge" Target="[#BridgeExe]" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
             <RemoveFolder Id="CleanApp" On="uninstall" Directory="INSTALLFOLDER"/>
             <RegistryValue Root="HKCU" Key="Software\DroidBridge" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>

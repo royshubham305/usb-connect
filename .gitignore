@@ -39,3 +39,7 @@ _*.js
 # Desktop exe build artifacts
 desktop/release/
 desktop/server/embedded-assets.cjs
+
+# Capacitor adapter ships hand maintained dist
+!adapters/capacitor/dist/
+!adapters/capacitor/dist/**

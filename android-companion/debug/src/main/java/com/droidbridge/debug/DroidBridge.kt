@@ -146,6 +146,25 @@ object DroidBridge {
     }
 
     /**
+     * Records an error reported by a language or engine adapter, for
+     * example GDScript, Dart, JavaScript or C#. The stack text is kept as
+     * supplied, capped, and never treated as a native crash.
+     */
+    fun captureMessage(message: String, stackTrace: String? = null, source: String? = null) {
+        try {
+            val recent = synchronized(recentLogs) { recentLogs.toList() }
+            val payload = capturedMessagePayload(message, stackTrace, source, recent)
+            writeEvent(
+                type = DebugEvent.TYPE_HANDLED_ERROR,
+                severity = "ERROR",
+                payload = payload
+            )
+            scheduleRelay(delayMs = 500, force = false)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
      * Turns perf samples, the freeze watchdog and frame summaries on or
      * off. Lifecycle events and manual network records stay available.
      * Defaults on, since this SDK only ships in debug builds.
@@ -386,6 +405,22 @@ object DroidBridge {
                 payload = payload
             )
         )
+    }
+
+    internal fun capturedMessagePayload(
+        message: String,
+        stackTrace: String?,
+        source: String?,
+        recentLogs: List<String>
+    ): Map<String, Any?> {
+        val payload = LinkedHashMap<String, Any?>()
+        payload["message"] = message.take(1000).ifBlank { "Captured error" }
+        payload["exceptionType"] = "CapturedError"
+        payload["thread"] = Thread.currentThread().name
+        if (!stackTrace.isNullOrBlank()) payload["stackTrace"] = stackTrace.take(24000)
+        if (!source.isNullOrBlank()) payload["source"] = source.take(64)
+        if (recentLogs.isNotEmpty()) payload["recentLogs"] = recentLogs
+        return payload
     }
 
     private fun errorPayload(

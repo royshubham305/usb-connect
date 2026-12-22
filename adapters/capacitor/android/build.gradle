@@ -1,0 +1,67 @@
+buildscript {
+    ext.kotlin_version = '1.9.25'
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.7.2'
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
+    }
+}
+
+apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
+
+android {
+    namespace = "com.droidbridge.capacitor"
+    compileSdk = project.hasProperty('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 35
+    defaultConfig {
+        // Matches the debug SDK floor. A host app below API 26 cannot
+        // use the SDK, so the adapter does not pretend otherwise.
+        minSdk = 26
+        targetSdk = project.hasProperty('targetSdkVersion') ? rootProject.ext.targetSdkVersion : 35
+        versionCode = 1
+        versionName = "0.3.0-alpha.8"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    buildTypes {
+        release {
+            minifyEnabled = false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+}
+
+repositories {
+    google()
+    mavenCentral()
+    // The debug SDK coordinate below is served by JitPack from the
+    // usb-connect tag. The host app also needs this repository, see
+    // the README setup section.
+    maven { url = uri('https://jitpack.io') }
+}
+
+dependencies {
+    // Compile only on both sides. The host app provides Capacitor at
+    // runtime, and provides the debug SDK in debug builds only
+    // through its own debugImplementation line. This plugin therefore
+    // links against no SDK class and carries no SDK code into a
+    // release APK. SdkBridge reaches the SDK by reflection and
+    // quietly does nothing when it is absent.
+    compileOnly project(':capacitor-android')
+    compileOnly 'com.github.royshubham305.usb-connect:droidbridge-debug:0.3.0-alpha.8'
+
+    // The plugin itself is Kotlin, so the standard library must be
+    // present at runtime even in a Java based Capacitor host app.
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
+
+    testImplementation 'junit:junit:4.13.2'
+}

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DroidBridge Capacitor example</title>
+  </head>
+  <body>
+    <h1>DroidBridge Capacitor example</h1>
+    <p id="status">Relay state unknown yet.</p>
+    <p>
+      <button id="log" type="button">Send log</button>
+      <button id="error" type="button">Capture handled error</button>
+      <button id="network" type="button">Record network call</button>
+      <button id="perf" type="button">Turn performance capture off</button>
+    </p>
+    <p>
+      <button id="crash" type="button">Trigger native crash, debug only</button>
+    </p>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

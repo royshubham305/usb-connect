@@ -131,4 +131,18 @@ class EventStoreTest {
         handler.uncaughtException(Thread.currentThread(), RuntimeException("boom"))
         assertEquals(listOf("record", "fallback"), calls)
     }
+
+    @Test
+    fun capturedMessagePayloadCapsAdapterError() {
+        val payload = DroidBridge.capturedMessagePayload(
+            message = "x".repeat(2000),
+            stackTrace = "frame\n".repeat(10000),
+            source = "godot",
+            recentLogs = listOf("INFO sample")
+        )
+        assertEquals(1000, (payload["message"] as String).length)
+        assertEquals("CapturedError", payload["exceptionType"])
+        assertEquals(24000, (payload["stackTrace"] as String).length)
+        assertEquals("godot", payload["source"])
+    }
 }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Godot 4.2 and newer plugin registration, v2 format. The name
+         after the prefix is the Engine singleton name GDScript uses,
+         the value is the full plugin init class name. The debug SDK
+         brings its own provider and companion queries through its AAR
+         manifest merge, nothing else is declared here. -->
+    <application>
+        <meta-data
+            android:name="org.godotengine.plugin.v2.DroidBridge"
+            android:value="com.droidbridge.godot.DroidBridgeGodotPlugin" />
+    </application>
+
+</manifest>

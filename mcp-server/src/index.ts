@@ -9,6 +9,7 @@ import {
   waitForDebugEvent,
   type AgentLoopChannel,
 } from './agentLoop.js';
+import { runDebugTestPlan } from './testRunner.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -212,7 +213,7 @@ async function launchApp(packageName: string) {
   };
 }
 
-const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.7' });
+const server = new McpServer({ name: 'droidbridge-mcp', version: '0.3.0-alpha.8' });
 
 function ok(data: any) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
@@ -472,6 +473,25 @@ server.tool('list_recent_debug_events', 'List the newest debug events first over
 }, async (args) => {
   try {
     return ok(await listRecentDebugEvents(await agentLoopChannel(), args));
+  } catch (e: any) { return err(e); }
+});
+
+server.tool('run_debug_test_plan', 'Run an automated debug test plan in order and return an assertion report. Steps can launch an app, wait for an event after the launch marker, assert no event in a window, capture a snapshot, or assert a debug count. Stops at the first failed step. No event in a window is evidence for that window only, never proof a bug is fixed for good. Requires automatic pairing setup.', {
+  name: z.string().min(1).describe('Plan name for the report'),
+  packageName: z.string().regex(PACKAGE_NAME_PATTERN).optional().describe('Default app package for wait and snapshot steps'),
+  steps: z.array(z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('launch'), packageName: z.string().regex(PACKAGE_NAME_PATTERN) }),
+    z.object({ kind: z.literal('waitForEvent'), types: z.array(z.string().min(1)).min(1), packageName: z.string().regex(PACKAGE_NAME_PATTERN).optional(), timeoutSeconds: z.number().int().min(1).max(120).optional(), messageContains: z.string().optional() }),
+    z.object({ kind: z.literal('assertNoEvent'), types: z.array(z.string().min(1)).min(1), packageName: z.string().regex(PACKAGE_NAME_PATTERN).optional(), timeoutSeconds: z.number().int().min(1).max(120).optional() }),
+    z.object({ kind: z.literal('snapshot'), packageName: z.string().regex(PACKAGE_NAME_PATTERN).optional() }),
+    z.object({ kind: z.literal('assertCount'), field: z.enum(['storedEventCount','droppedEventCount','crashCount','freezeCount','networkFailureCount','approvedAppCount','pendingAppCount']), equals: z.number().int().min(0).optional(), atLeast: z.number().int().min(0).optional(), atMost: z.number().int().min(0).optional() }),
+  ])).min(1).max(50).describe('Ordered test steps, at most 50'),
+}, async (plan) => {
+  try {
+    return ok(await runDebugTestPlan(plan, {
+      channel: await agentLoopChannel(),
+      launch: packageName => launchApp(packageName),
+    }));
   } catch (e: any) { return err(e); }
 });
 

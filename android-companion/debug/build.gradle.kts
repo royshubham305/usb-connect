@@ -2,6 +2,7 @@ plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
     id("maven-publish")
+    id("signing")
 }
 
 // One shared version value, see gradle.properties. The published Maven
@@ -61,11 +62,16 @@ dependencies {
 // jitpack.yml at the repo root. The same AAR also ships as a release
 // asset for offline use. Consumers add it with debugImplementation
 // only, so release builds of their app contain no SDK code.
+val emptyJavadocJar = tasks.register<Jar>("emptyJavadocJar") {
+    archiveClassifier.set("javadoc")
+}
+
 afterEvaluate {
     publishing {
         publications {
             create<MavenPublication>("release") {
                 from(components["release"])
+                artifact(emptyJavadocJar)
                 groupId = "com.github.royshubham305.usb-connect"
                 artifactId = "droidbridge-debug"
                 version = sdkVersion
@@ -78,6 +84,18 @@ afterEvaluate {
                             "companion over the phone hotspot."
                     )
                     url.set("https://github.com/royshubham305/usb-connect")
+                    developers {
+                        developer {
+                            id.set("royshubham305")
+                            name.set("Shubham Yadav")
+                            url.set("https://github.com/royshubham305")
+                        }
+                    }
+                    scm {
+                        connection.set("scm:git:git://github.com/royshubham305/usb-connect.git")
+                        developerConnection.set("scm:git:ssh://github.com/royshubham305/usb-connect.git")
+                        url.set("https://github.com/royshubham305/usb-connect")
+                    }
                     licenses {
                         license {
                             name.set("MIT License")
@@ -87,5 +105,44 @@ afterEvaluate {
                 }
             }
         }
+    }
+}
+
+// Maven Central preparation only. The repository and signing are added
+// only when credentials exist in the environment, so local publish and
+// JitPack builds need no secrets and publish nothing to Central.
+val centralUsername = System.getenv("MAVEN_CENTRAL_USERNAME")
+val centralPassword = System.getenv("MAVEN_CENTRAL_PASSWORD")
+if (!centralUsername.isNullOrBlank() && !centralPassword.isNullOrBlank()) {
+    publishing {
+        repositories {
+            maven {
+                name = "MavenCentral"
+                url = uri(
+                    if (sdkVersion.endsWith("SNAPSHOT")) {
+                        "https://central.sonatype.com/repository/maven-snapshots/"
+                    } else {
+                        "https://central.sonatype.com/repository/maven-staging/"
+                    }
+                )
+                credentials {
+                    username = centralUsername
+                    password = centralPassword
+                }
+            }
+        }
+    }
+}
+val signingKeyId = System.getenv("SIGNING_KEY_ID")
+val signingPassword = System.getenv("SIGNING_PASSWORD")
+val signingKeyRing = System.getenv("SIGNING_KEY_FILE")
+if (!signingKeyId.isNullOrBlank() && !signingPassword.isNullOrBlank() && !signingKeyRing.isNullOrBlank()) {
+    signing {
+        useInMemoryPgpKeys(
+            signingKeyId,
+            file(signingKeyRing).readText(),
+            signingPassword
+        )
+        sign(publishing.publications)
     }
 }

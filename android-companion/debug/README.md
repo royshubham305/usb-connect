@@ -27,7 +27,7 @@ One dependency line in your app module `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    debugImplementation("com.github.royshubham305.usb-connect:droidbridge-debug:0.3.0-alpha.7")
+    debugImplementation("com.github.royshubham305.usb-connect:droidbridge-debug:0.3.0-alpha.8")
 }
 ```
 
@@ -120,9 +120,9 @@ run it. Both fail if any SDK class is inside the release APK.
 
 No JitPack, no problem. Pick one:
 
-1. Release AAR file. Download `droidbridge-debug-0.3.0-alpha.7.aar`
+1. Release AAR file. Download `droidbridge-debug-0.3.0-alpha.8.aar`
    from the GitHub prerelease, put it in your app `libs` folder, and
-   use `debugImplementation(files("libs/droidbridge-debug-0.3.0-alpha.7.aar"))`.
+   use `debugImplementation(files("libs/droidbridge-debug-0.3.0-alpha.8.aar"))`.
 2. Local publish. In this repo run
    `./gradlew :debug:publishToMavenLocal` inside `android-companion`,
    add `mavenLocal()` to your repositories, and keep the same

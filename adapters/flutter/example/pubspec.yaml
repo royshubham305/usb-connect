@@ -1,0 +1,21 @@
+name: droidbridge_debug_example
+description: Example host app for the DroidBridge Flutter adapter.
+publish_to: "none"
+version: 0.3.0-alpha.8
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.19.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  droidbridge_debug:
+    path: ../
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
