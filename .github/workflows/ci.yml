@@ -87,4 +87,4 @@ jobs:
           cd examples/minimal-app
           chmod +x gradlew
           ./gradlew :app:assembleDebug :app:assembleRelease :app:verifyReleaseHasNoDebugSdk
-          ../../scripts/check-release-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk
+          bash ../../scripts/check-release-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk
