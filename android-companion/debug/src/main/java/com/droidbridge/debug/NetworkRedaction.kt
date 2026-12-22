@@ -11,7 +11,8 @@ internal data class RedactedUrl(val host: String, val path: String)
  */
 internal object NetworkRedaction {
 
-    const val SLOW_THRESHOLD_MS: Long = 1_000L
+    /** Same limit as SLOW_NETWORK_MS in the desktop app and MCP server. */
+    const val SLOW_THRESHOLD_MS: Long = 3_000L
 
     fun redact(url: String): RedactedUrl {
         var rest = url.trim()

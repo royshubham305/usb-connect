@@ -69,6 +69,31 @@ class EventStoreTest {
     }
 
     @Test
+    fun undeliveredSkipsDeliveredAndKeepsOrderAcrossRestart() {
+        val dir = File(temp.root, "undelivered")
+        val first = EventStore(dir)
+        val ids = (1..5).map { first.write(event(DebugEvent.TYPE_PERF_SAMPLE, "n$it")).eventId }
+        val store = EventStore(dir)
+        assertEquals(ids.toSet(), store.ids())
+        val waiting = store.undelivered(setOf(ids[0], ids[2]), limit = 2)
+        assertEquals(listOf(ids[1], ids[3]), waiting.map { it.eventId })
+    }
+
+    @Test
+    fun boundStillHoldsAfterRestart() {
+        val dir = File(temp.root, "restart")
+        val first = EventStore(dir, maxBytes = 3000)
+        first.write(event(DebugEvent.TYPE_CRASH, "crash kept"))
+        repeat(10) { first.write(event(DebugEvent.TYPE_FRAME, "frame $it")) }
+        val second = EventStore(dir, maxBytes = 3000)
+        repeat(10) { second.write(event(DebugEvent.TYPE_LOG, "log $it")) }
+        val total = dir.listFiles { f -> f.name.endsWith(".json") && f.name != "state.json" }
+            ?.sumOf { it.length() } ?: 0L
+        assertTrue("store should stay in bound, was $total", total <= 3000)
+        assertTrue(second.list().any { it.type == DebugEvent.TYPE_CRASH })
+    }
+
+    @Test
     fun truncationCapsEventSizeWithMarker() {
         val dir = File(temp.root, "truncate")
         val store = EventStore(dir)

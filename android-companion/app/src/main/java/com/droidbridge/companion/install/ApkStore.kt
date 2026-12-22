@@ -23,6 +23,12 @@ data class ApkMeta(
 class ApkStore(private val context: Context) {
     private val metas = ConcurrentHashMap<String, ApkMeta>()
 
+    init {
+        // Uploads are only tracked in memory, so files from an earlier server
+        // run can never be installed again.
+        dir().listFiles()?.forEach { it.delete() }
+    }
+
     fun dir(): File {
         val d = File(context.filesDir, "apks")
         if (!d.exists()) d.mkdirs()
@@ -39,6 +45,10 @@ class ApkStore(private val context: Context) {
 
     fun commit(meta: ApkMeta) {
         metas[meta.apkId] = meta
+        for (old in staleApks(metas.values)) {
+            metas.remove(old.apkId)
+            File(old.path).delete()
+        }
     }
 
     fun get(id: String): ApkMeta? = metas[id]
@@ -51,6 +61,12 @@ class ApkStore(private val context: Context) {
     }
 
     companion object {
+        const val KEEP_NEWEST = 3
+
+        /** Everything except the newest uploads, which can still be installed. */
+        internal fun staleApks(items: Collection<ApkMeta>, keep: Int = KEEP_NEWEST): List<ApkMeta> =
+            items.sortedByDescending { it.receivedAt }.drop(keep)
+
         fun sha256Hex(file: File): String {
             val md = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->

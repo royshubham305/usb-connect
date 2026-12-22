@@ -2,7 +2,6 @@
 
 import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
 import android.os.Build
 import com.droidbridge.companion.BuildConfig
 import com.droidbridge.companion.install.ApkInstaller
@@ -10,6 +9,7 @@ import com.droidbridge.companion.install.ApkMeta
 import com.droidbridge.companion.install.ApkStore
 import com.droidbridge.companion.pairing.PairingManager
 import com.droidbridge.companion.screen.ScreenCapture
+import com.droidbridge.companion.service.ScreenOpener
 import com.droidbridge.companion.debug.DebugChannelException
 import com.droidbridge.companion.debug.DebugChannelManager
 import com.droidbridge.companion.debug.RelayHub
@@ -513,10 +513,11 @@ class BridgeServer(
                     return@post
                 }
                 try {
-                    val sessionId = ApkInstaller.install(this@BridgeServer.context, file)
-                    meta.lastInstallSessionId = sessionId
-                    meta.lastInstallStatus = "started"
-                    meta.lastInstallMessage = "Install session created; confirm on device"
+                    val sessionId = ApkInstaller.install(this@BridgeServer.context, file) { id ->
+                        meta.lastInstallSessionId = id
+                        meta.lastInstallStatus = "started"
+                        meta.lastInstallMessage = "Install session created; confirm on device"
+                    }
                     log("Install started for ${meta.name} (session=$sessionId) by ${session.clientName}")
                     call.respond(
                         InstallResponse(
@@ -605,10 +606,12 @@ class BridgeServer(
                 // and an old crash never counts as a new one.
                 val marker = RelayHub.core(this@BridgeServer.context)
                     .store.stats().newestReceiveSequence
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 val launchedAt = System.currentTimeMillis()
-                try {
-                    this@BridgeServer.context.startActivity(launchIntent)
+                val mayBeBlocked = try {
+                    ScreenOpener.open(
+                        this@BridgeServer.context, launchIntent,
+                        ScreenOpener.LAUNCH_NOTIFICATION_ID, "Open $validPackageName"
+                    )
                 } catch (_: ActivityNotFoundException) {
                     call.respond(
                         HttpStatusCode.NotFound,
@@ -633,7 +636,9 @@ class BridgeServer(
                         launched = true,
                         packageName = validPackageName,
                         launchedAt = launchedAt,
-                        newestReceiveSequence = marker
+                        newestReceiveSequence = marker,
+                        mayBeBlocked = mayBeBlocked,
+                        note = if (mayBeBlocked) LAUNCH_BLOCKED_NOTE else null
                     )
                 )
             }
@@ -665,7 +670,7 @@ class BridgeServer(
                         width = ScreenCapture.width,
                         height = ScreenCapture.height,
                         seq = seq,
-                        canRestart = com.droidbridge.companion.screen.ScreenCaptureService.hasConsent()
+                        canRestart = com.droidbridge.companion.screen.ScreenCaptureService.canRestart()
                     )
                 )
             }
@@ -675,7 +680,7 @@ class BridgeServer(
                 runCatching { call.receiveText() } // drain body if any
                 val ok = com.droidbridge.companion.screen.ScreenCaptureService.restart(this@BridgeServer.context)
                 if (!ok) {
-                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Cannot restart screen capture. Open the phone app and tap 'Start screen share' once to grant permission."))
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse(error = "Cannot restart screen capture. Open the phone app and tap 'Start screen share' to grant permission."))
                     return@post
                 }
                 log("Screen capture restart requested (${session.clientName})")

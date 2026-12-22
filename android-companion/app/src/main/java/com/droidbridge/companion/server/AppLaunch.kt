@@ -11,8 +11,15 @@ data class AppLaunchResponse(
     val launched: Boolean,
     val packageName: String,
     val launchedAt: Long,
-    val newestReceiveSequence: Long
+    val newestReceiveSequence: Long,
+    /** Android may ignore a launch while DroidBridge is not on screen. */
+    val mayBeBlocked: Boolean = false,
+    val note: String? = null
 )
+
+internal const val LAUNCH_BLOCKED_NOTE =
+    "DroidBridge is not on screen, so Android may have ignored this launch. " +
+        "If the app did not open, tap the DroidBridge notification on the phone."
 
 /**
  * Strict package name check for the launch route. A valid name has at

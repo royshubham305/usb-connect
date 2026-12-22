@@ -65,13 +65,9 @@ object ScreenCapture {
         val projection = mgr.getMediaProjection(resultCode, data) ?: return false
 
         val metrics = getMetrics(context)
-        // Scale down to reduce size/bandwidth over hotspot.
-        val maxW = 960
-        val scale = if (metrics.widthPixels > maxW) maxW.toFloat() / metrics.widthPixels.toFloat() else 1f
-        width = ((metrics.widthPixels * scale).toInt() / 2) * 2 // even
-        height = ((metrics.heightPixels * scale).toInt() / 2) * 2
-        width = width.coerceAtLeast(320)
-        height = height.coerceAtLeast(480)
+        val (startWidth, startHeight) = scaledSize(metrics)
+        width = startWidth
+        height = startHeight
         val density = metrics.densityDpi
 
         val thread = HandlerThread("droidbridge-screen")
@@ -79,32 +75,16 @@ object ScreenCapture {
         handlerThread = thread
         handler = Handler(thread.looper)
 
+        projectionRef.set(projection)
         projection.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
-                stop()
+                // A late callback from an old projection must not stop a new one.
+                if (projectionRef.get() === projection) stop()
             }
         }, handler)
 
-        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        val reader = newReader(width, height)
         imageReader = reader
-        reader.setOnImageAvailableListener({ r ->
-            val now = System.currentTimeMillis()
-            if (now - lastFrameAt < minFrameIntervalMs) {
-                var img: Image? = null
-                try { img = r.acquireLatestImage() } catch (_: Exception) {} finally { try { img?.close() } catch (_: Exception) {} }
-                return@setOnImageAvailableListener
-            }
-            var image: Image? = null
-            try {
-                image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                latestJpeg = imageToJpeg(image, width, height)
-                frameSeq++
-                lastFrameAt = now
-            } catch (_: Exception) {
-            } finally {
-                try { image?.close() } catch (_: Exception) {}
-            }
-        }, handler)
 
         val vd = projection.createVirtualDisplay(
             "DroidBridgeScreen",
@@ -116,9 +96,74 @@ object ScreenCapture {
         )
         virtualDisplay = vd
 
-        projectionRef.set(projection)
         running.set(true)
         return true
+    }
+
+    /**
+     * Fit the running capture to the current screen size, for example after
+     * rotation. Keeps the same projection and virtual display, because
+     * Android 14 and later accept each screen capture consent only once.
+     * Runs on the capture thread, so it never closes a reader mid frame.
+     */
+    fun resize(context: Context): Boolean {
+        if (!running.get()) return false
+        val target = handler ?: return false
+        return target.post { applyResize(context) }
+    }
+
+    @Synchronized
+    private fun applyResize(context: Context) {
+        val display = virtualDisplay ?: return
+        if (!running.get()) return
+        try {
+            val metrics = getMetrics(context)
+            val (newWidth, newHeight) = scaledSize(metrics)
+            val reader = newReader(newWidth, newHeight)
+            val previous = imageReader
+            display.resize(newWidth, newHeight, metrics.densityDpi)
+            display.surface = reader.surface
+            imageReader = reader
+            width = newWidth
+            height = newHeight
+            lastFrameAt = 0L
+            previous?.setOnImageAvailableListener(null, null)
+            previous?.close()
+        } catch (_: Exception) {
+            // Keep the current capture running if the resize is refused.
+        }
+    }
+
+    /** Scale down to reduce size and bandwidth over the hotspot. */
+    private fun scaledSize(metrics: DisplayMetrics): Pair<Int, Int> {
+        val maxW = 960
+        val scale = if (metrics.widthPixels > maxW) maxW.toFloat() / metrics.widthPixels.toFloat() else 1f
+        val w = ((metrics.widthPixels * scale).toInt() / 2) * 2 // even
+        val h = ((metrics.heightPixels * scale).toInt() / 2) * 2
+        return w.coerceAtLeast(320) to h.coerceAtLeast(480)
+    }
+
+    private fun newReader(w: Int, h: Int): ImageReader {
+        val reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        reader.setOnImageAvailableListener({ r ->
+            val now = System.currentTimeMillis()
+            if (now - lastFrameAt < minFrameIntervalMs) {
+                var img: Image? = null
+                try { img = r.acquireLatestImage() } catch (_: Exception) {} finally { try { img?.close() } catch (_: Exception) {} }
+                return@setOnImageAvailableListener
+            }
+            var image: Image? = null
+            try {
+                image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+                latestJpeg = imageToJpeg(image, w, h)
+                frameSeq++
+                lastFrameAt = now
+            } catch (_: Exception) {
+            } finally {
+                try { image?.close() } catch (_: Exception) {}
+            }
+        }, handler)
+        return reader
     }
 
     @Synchronized

@@ -136,7 +136,12 @@ internal data class RelayAttemptOutcome(
 internal class RelayEngine(
     private val eventsSupplier: () -> List<DebugEvent>,
     private val deliveredState: DeliveredState,
-    private val transportSupplier: () -> RelayTransport?
+    private val transportSupplier: () -> RelayTransport?,
+    // The real store answers these two without reading every stored event.
+    private val undeliveredSupplier: (Set<String>) -> List<DebugEvent> = { eventsSupplier() },
+    private val idsSupplier: () -> Set<String> = {
+        eventsSupplier().mapTo(HashSet()) { it.eventId }
+    }
 ) {
     @Volatile
     private var stateWord: String = STATE_COMPANION_MISSING
@@ -144,10 +149,10 @@ internal class RelayEngine(
     fun stateWord(): String = stateWord
 
     fun counts(): Pair<Int, Int> {
-        val events = eventsSupplier()
+        val ids = idsSupplier()
         val delivered = deliveredState.load()
-        val deliveredCount = events.count { it.eventId in delivered }
-        return deliveredCount to (events.size - deliveredCount)
+        val deliveredCount = ids.count { it in delivered }
+        return deliveredCount to (ids.size - deliveredCount)
     }
 
     @Synchronized
@@ -183,10 +188,10 @@ internal class RelayEngine(
             else -> return RelayAttemptOutcome(stateWord, RETRY_FAILURE_MS)
         }
         while (true) {
-            val events = eventsSupplier()
-            val batch = BatchPlanner.plan(events, deliveredState.load())
+            val delivered = deliveredState.load()
+            val batch = BatchPlanner.plan(undeliveredSupplier(delivered), delivered)
             if (batch.isEmpty()) {
-                deliveredState.prune(events.map { it.eventId }.toSet())
+                deliveredState.prune(idsSupplier())
                 return RelayAttemptOutcome(stateWord, 0)
             }
             val reply = try {

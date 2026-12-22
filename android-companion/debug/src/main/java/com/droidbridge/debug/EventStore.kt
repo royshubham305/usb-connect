@@ -19,6 +19,14 @@ internal class EventStore(
     private var dropped: Long = 0
     private var stateLoaded = false
 
+    /** What the file name says about one event, so bounds need no file reads. */
+    private class Entry(val file: File, val sequence: Long, val type: String, val eventId: String) {
+        val bytes: Long = file.length()
+    }
+
+    private val index = ArrayList<Entry>() // sequence order
+    private var indexBytes: Long = 0
+
     fun droppedCount(): Long {
         lock.lock()
         try {
@@ -69,18 +77,47 @@ internal class EventStore(
         }
     }
 
+    /** IDs of every stored event, without reading the files. */
+    fun ids(): Set<String> {
+        lock.lock()
+        try {
+            ensureState()
+            return index.mapTo(HashSet()) { it.eventId }
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /** Oldest events not in [deliveredIds]. Reads only the files it returns. */
+    fun undelivered(deliveredIds: Set<String>, limit: Int): List<DebugEvent> {
+        lock.lock()
+        try {
+            ensureState()
+            return index.asSequence()
+                .filter { it.eventId !in deliveredIds }
+                .mapNotNull { readEvent(it.file) }
+                .take(limit)
+                .toList()
+        } finally {
+            lock.unlock()
+        }
+    }
+
     /** Marks crash events from earlier sessions as recovered. Returns count changed. */
     fun markRecovered(currentSessionId: String): Int {
         lock.lock()
         try {
             ensureState()
             var changed = 0
-            for (file in eventFiles()) {
-                val event = readEvent(file) ?: continue
-                if (event.type == DebugEvent.TYPE_CRASH &&
-                    event.sessionId != currentSessionId && !event.recovered
-                ) {
-                    writeAtomically(file, event.copy(recovered = true).toJson())
+            for (position in index.indices) {
+                val entry = index[position]
+                if (entry.type != DebugEvent.TYPE_CRASH) continue
+                val event = readEvent(entry.file) ?: continue
+                if (event.sessionId != currentSessionId && !event.recovered) {
+                    writeAtomically(entry.file, event.copy(recovered = true).toJson())
+                    val updated = Entry(entry.file, entry.sequence, entry.type, entry.eventId)
+                    index[position] = updated
+                    indexBytes += updated.bytes - entry.bytes
                     changed++
                 }
             }
@@ -96,30 +133,41 @@ internal class EventStore(
         nextSequence++
         persistState()
         dir.mkdirs()
-        writeAtomically(File(dir, fileName(stored)), stored.toJson())
+        val file = File(dir, fileName(stored))
+        writeAtomically(file, stored.toJson())
+        addToIndex(Entry(file, stored.sequence, stored.type, stored.eventId))
         enforceBound(keepEventId = stored.eventId)
         return stored
     }
 
     private fun enforceBound(keepEventId: String) {
-        while (true) {
-            val files = eventFiles()
-            val total = files.sumOf { it.length() }
-            if (total <= maxBytes) return
-            val events = files.mapNotNull { file -> readEvent(file)?.let { file to it } }
-            val victim = events
-                .filter { it.second.eventId != keepEventId }
-                .sortedWith(compareBy({ dropRank(it.second.type) }, { it.second.sequence }))
-                .firstOrNull() ?: return
-            if (victim.first.delete()) {
-                dropped++
-                persistState()
-            } else {
-                return
-            }
+        while (indexBytes > maxBytes) {
+            // The index is in sequence order, so the first match is the oldest.
+            val victim = index
+                .filter { it.eventId != keepEventId }
+                .minByOrNull { dropRank(it.type) } ?: return
+            if (!victim.file.delete() && victim.file.exists()) return
+            index.remove(victim)
+            indexBytes -= victim.bytes
+            dropped++
+            persistState()
         }
     }
 
+    private fun addToIndex(entry: Entry) {
+        index.add(entry)
+        indexBytes += entry.bytes
+    }
+
+    /** Reads sequence, type and event ID back from [fileName]. */
+    private fun entryOf(file: File): Entry? {
+        val name = file.name.removeSuffix(".json")
+        val first = name.indexOf('_')
+        val last = name.lastIndexOf('_')
+        if (first <= 0 || last <= first) return null
+        val sequence = name.substring(0, first).toLongOrNull() ?: return null
+        return Entry(file, sequence, name.substring(first + 1, last), name.substring(last + 1))
+    }
 
     internal fun truncate(event: DebugEvent): DebugEvent {
         if (event.toJson().toByteArray(Charsets.UTF_8).size <= maxEventBytes) return event
@@ -149,7 +197,7 @@ internal class EventStore(
         event.toJson().toByteArray(Charsets.UTF_8).size <= maxEventBytes
 
     private fun readAllLocked(): List<DebugEvent> =
-        eventFiles().mapNotNull { readEvent(it) }.sortedBy { it.sequence }
+        index.mapNotNull { readEvent(it.file) }
 
     private fun eventFiles(): List<File> {
         if (!dir.isDirectory) return emptyList()
@@ -186,8 +234,9 @@ internal class EventStore(
             }
         }
         if (nextSequence < 1) nextSequence = 1
+        eventFiles().mapNotNull { entryOf(it) }.sortedBy { it.sequence }.forEach { addToIndex(it) }
         // Never reuse a sequence that already exists on disk.
-        val maxExisting = eventFiles().mapNotNull { readEvent(it)?.sequence }.maxOrNull() ?: 0L
+        val maxExisting = index.lastOrNull()?.sequence ?: 0L
         if (nextSequence <= maxExisting) nextSequence = maxExisting + 1
     }
 

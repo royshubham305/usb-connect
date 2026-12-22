@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.droidbridge.companion.service.ScreenOpener
 import java.io.File
 import java.io.FileInputStream
 
@@ -18,7 +19,8 @@ object ApkInstaller {
     const val EXTRA_STATUS = "status"
     const val EXTRA_MESSAGE = "message"
 
-    fun install(context: Context, apkFile: File): Int {
+    /** onCommit runs just before commit, so a fast result still finds its session. */
+    fun install(context: Context, apkFile: File, onCommit: (sessionId: Int) -> Unit = {}): Int {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(
             PackageInstaller.SessionParams.MODE_FULL_INSTALL
@@ -43,6 +45,7 @@ object ApkInstaller {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
             val pending = PendingIntent.getBroadcast(context, sessionId, intent, flags)
+            onCommit(sessionId)
             session.commit(pending.intentSender)
         } catch (e: Exception) {
             try { session.abandon() } catch (_: Exception) {}
@@ -70,12 +73,15 @@ object ApkInstaller {
                         intent.getParcelableExtra(Intent.EXTRA_INTENT)
                     }
                     if (confirm != null) {
-                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         try {
-                            context.startActivity(confirm)
+                            ScreenOpener.open(
+                                context, confirm, ScreenOpener.INSTALL_NOTIFICATION_ID, "Confirm app install"
+                            )
                         } catch (_: Exception) {
                         }
                     }
+                } else {
+                    ScreenOpener.dismiss(context, ScreenOpener.INSTALL_NOTIFICATION_ID)
                 }
 
                 onResult(sessionId, status, message)

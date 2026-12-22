@@ -103,7 +103,11 @@ object DroidBridge {
                 ),
                 transportSupplier = {
                     RelayAndroidTransport.createIfPresent(appContext, packageName)
-                }
+                },
+                undeliveredSupplier = { delivered ->
+                    eventStore.undelivered(delivered, BatchPlanner.MAX_BATCH_EVENTS)
+                },
+                idsSupplier = { eventStore.ids() }
             )
             relayEngine = engine
             startPerformanceMonitor(appContext)

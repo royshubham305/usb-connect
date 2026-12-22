@@ -24,7 +24,14 @@ class ScreenCaptureService : Service() {
         @Volatile private var lastResultCode: Int = android.app.Activity.RESULT_CANCELED
         @Volatile private var lastData: Intent? = null
 
-        fun hasConsent(): Boolean = lastData != null && lastResultCode == android.app.Activity.RESULT_OK
+        // Android 14 and later accept each capture consent only once.
+        private fun consentIsReusable(): Boolean =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+
+        private fun hasConsent(): Boolean = lastData != null && lastResultCode == android.app.Activity.RESULT_OK
+
+        fun canRestart(): Boolean =
+            if (consentIsReusable()) hasConsent() else ScreenCapture.isRunning()
 
         fun start(context: Context, resultCode: Int, data: Intent) {
             // Store consent for later restart (e.g. orientation change via MCP/UI).
@@ -43,6 +50,7 @@ class ScreenCaptureService : Service() {
         }
 
         fun restart(context: Context): Boolean {
+            if (!consentIsReusable()) return ScreenCapture.resize(context)
             val data = lastData?.clone() as? Intent ?: return false
             val code = lastResultCode
             if (code != android.app.Activity.RESULT_OK) return false
@@ -81,7 +89,13 @@ class ScreenCaptureService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                startForeground(NOTIF_ID, buildNotification())
+                try {
+                    startForeground(NOTIF_ID, buildNotification())
+                } catch (_: SecurityException) {
+                    // No valid capture consent any more. Ask again on the phone.
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, android.app.Activity.RESULT_CANCELED)
                 val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
@@ -91,7 +105,12 @@ class ScreenCaptureService : Service() {
                 if (data != null && resultCode == android.app.Activity.RESULT_OK) {
                     // Restart capture so orientation/size changes take effect.
                     ScreenCapture.stop()
-                    val ok = ScreenCapture.start(applicationContext, resultCode, data)
+                    val ok = try {
+                        ScreenCapture.start(applicationContext, resultCode, data)
+                    } catch (_: Exception) {
+                        ScreenCapture.stop()
+                        false
+                    }
                     if (!ok) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf()
