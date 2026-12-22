@@ -1,6 +1,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="DroidBridge" Manufacturer="DroidBridge" Version="0.3.0" UpgradeCode="73C05A3E-E4C8-4151-A01F-92D2889BCEE8" Scope="perUser">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of DroidBridge is already installed." />
+    <!-- MSI ignores the alpha suffix, so every 0.3.0 alpha has the same version. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of DroidBridge is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="medium"/>
     <Icon Id="AppIcon" SourceFile="installer\bridge.ico"/>
     <Property Id="ARPPRODUCTICON" Value="AppIcon"/>

@@ -325,6 +325,57 @@ export function mergeEvents(
   return [...byKey.values()].sort((a, b) => a.receiveSequence - b.receiveSequence);
 }
 
+export interface EventPage {
+  events: DebugEventRecord[];
+  nextCursor: number | null;
+  hasMore: boolean;
+}
+
+/**
+ * Newest matches of a channel side filter. The phone only pages forward, so
+ * this reads windows that end at the newest event and grow backwards until
+ * enough matches are found.
+ */
+export async function loadNewestMatches(
+  listPage: (afterSequence: number) => Promise<EventPage>,
+  newest: number,
+  wanted: number,
+  maxRequests = 40
+): Promise<DebugEventRecord[]> {
+  const maxPagesPerWindow = 5;
+  let collected: DebugEventRecord[] = [];
+  let end = newest;
+  let span = wanted;
+  let requests = 0;
+  while (end > 0 && collected.length < wanted && requests < maxRequests) {
+    const start = Math.max(0, end - span);
+    let found: DebugEventRecord[] = [];
+    let cursor = start;
+    let complete = false;
+    for (let page = 0; page < maxPagesPerWindow && requests < maxRequests; page++) {
+      const result = await listPage(cursor);
+      requests++;
+      found = mergeEvents(found, result.events);
+      if (!result.hasMore || result.nextCursor === null ||
+          result.nextCursor <= cursor || result.nextCursor >= end) {
+        complete = true;
+        break;
+      }
+      cursor = result.nextCursor;
+    }
+    if (!complete && span > wanted) {
+      // Too many matches in this window. Read a smaller one, so the result
+      // never has a gap at its newest end.
+      span = Math.max(wanted, Math.floor(span / 8));
+      continue;
+    }
+    collected = mergeEvents(collected, found);
+    end = start;
+    span *= 4;
+  }
+  return collected;
+}
+
 /** How many incoming records are not already loaded. */
 export function countNewEvents(
   existing: DebugEventRecord[],

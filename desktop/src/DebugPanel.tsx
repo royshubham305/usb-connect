@@ -21,6 +21,7 @@ import {
   formatEventTime,
   formatPercent,
   isNetworkFailure,
+  loadNewestMatches,
   mergeEvents,
   packagesOf,
   perfSummaryFromEvents,
@@ -183,21 +184,12 @@ export function DebugPage(props: {
     const active = filtersRef.current;
     if (nextStatus.storedEventCount === null) return [] as DebugEventRecord[];
     if (active.packageName || active.type) {
-      // Channel side filter, paged from the start with a sane cap.
-      let collected: DebugEventRecord[] = [];
-      let afterSequence = 0;
-      for (let page = 0; page < MAX_FILTER_PAGES; page++) {
-        const result = await client.listEvents({
-          afterSequence,
-          limit: PAGE_LIMIT,
-          packageName: active.packageName || undefined,
-          type: active.type || undefined
-        });
-        collected = mergeEvents(collected, result.events);
-        if (!result.hasMore || result.nextCursor === null || result.nextCursor <= afterSequence) break;
-        afterSequence = result.nextCursor;
-      }
-      return collected;
+      return loadNewestMatches(afterSequence => client.listEvents({
+        afterSequence,
+        limit: PAGE_LIMIT,
+        packageName: active.packageName || undefined,
+        type: active.type || undefined
+      }), nextStatus.newestReceiveSequence ?? 0, PAGE_LIMIT);
     }
     const newest = nextStatus.newestReceiveSequence ?? 0;
     const afterSequence = Math.max(0, newest - PAGE_LIMIT);

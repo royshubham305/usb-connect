@@ -13,6 +13,7 @@ import {
   formatBytes,
   isNetworkFailure,
   isNetworkSlow,
+  loadNewestMatches,
   mergeEvents,
   packagesOf,
   perfSampleOf,
@@ -40,6 +41,34 @@ const events = [
   record(3, 'CRASH', { message: 'Test crash on purpose', stackTrace: 'java.lang.IllegalStateException: boom\n at triggerTestCrash' }, { recovered: true }),
   record(4, 'LOG', { level: 'WARN', tag: 'Net', message: 'Slow reply' }, { package: 'com.example.other', severity: 'WARN' })
 ];
+
+/** Pages forward like the phone does. */
+function fakePhone(matches, limit = 50) {
+  const phone = { calls: 0, list: async after => {
+    phone.calls++;
+    const rest = matches.filter(r => r.receiveSequence > after);
+    const page = rest.slice(0, limit);
+    return { events: page, nextCursor: page.length ? page[page.length - 1].receiveSequence : after, hasMore: rest.length > page.length };
+  } };
+  return phone;
+}
+
+test('filtered load returns the newest matches', async () => {
+  const dense = fakePhone(Array.from({ length: 5000 }, (_, i) => record(i + 1, 'LOG')));
+  const newest = await loadNewestMatches(dense.list, 5000, 50);
+  assert.deepEqual([newest[0].receiveSequence, newest.at(-1).receiveSequence, newest.length], [4951, 5000, 50]);
+
+  const rare = fakePhone([record(3, 'CRASH'), record(900, 'CRASH')]);
+  assert.deepEqual((await loadNewestMatches(rare.list, 9000, 50)).map(r => r.receiveSequence), [3, 900]);
+  assert.ok(rare.calls < 12);
+
+  // Quiet at the newest end, then a dense block far back: no gap allowed.
+  const block = fakePhone(Array.from({ length: 6000 }, (_, i) => record(i + 1, 'LOG')));
+  const tail = await loadNewestMatches(block.list, 9000, 50);
+  assert.equal(tail.at(-1).receiveSequence, 6000);
+  for (let i = 1; i < tail.length; i++) assert.equal(tail[i].receiveSequence, tail[i - 1].receiveSequence + 1);
+  assert.deepEqual(await loadNewestMatches(block.list, 0, 50), []);
+});
 
 test('filter newest first with crashes only', () => {
   const shown = filterEvents(events, { ...EMPTY_FILTERS, crashesOnly: true });

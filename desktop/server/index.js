@@ -14,6 +14,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { exec } = require('node:child_process');
 const { promisify } = require('node:util');
+const { isLocalRequest, isValidHost, isValidPort, targetError } = require('./guard.js');
 
 const execAsync = promisify(exec);
 const DEFAULT_PORT = 8765;
@@ -30,7 +31,7 @@ async function fetchWithTimeout(url, init = {}, timeoutMs = PROBE_TIMEOUT_MS) {
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, { redirect: 'error', ...init, signal: controller.signal });
   } finally {
     clearTimeout(t);
   }
@@ -220,24 +221,20 @@ function sendJson(res, status, body) {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Filename, X-Sha256'
+    'Cache-Control': 'no-store'
   });
   res.end(payload);
 }
 
-async function readBody(req) {
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString('utf8');
-  if (!raw) return {};
-  try { return JSON.parse(raw); } catch { return {}; }
+/** Reads a small JSON body that names the phone, and checks its host and port. */
+async function readTargetBody(req) {
+  const body = (await readBodyLimited(req, 64 * 1024)) || {};
+  const problem = targetError(body);
+  if (problem) throw Object.assign(new Error(problem), { status: 400 });
+  return body;
 }
 
-// Debug proxy bodies are small JSON frames. readBody has no size limit, so
-// debug routes use this capped reader instead. Token and payload are never logged.
+// Debug proxy bodies are small JSON frames, read with a size cap. Token and payload are never logged.
 const DEBUG_PROXY_PATHS = {
   '/api/debug/handshake/start': '/debug/handshake/start',
   '/api/debug/handshake/finish': '/debug/handshake/finish',
@@ -249,7 +246,7 @@ async function readBodyLimited(req, limitBytes) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > limitBytes) throw new Error('Request body too large');
+    if (total > limitBytes) throw Object.assign(new Error('Request body too large'), { status: 413 });
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8');
@@ -268,10 +265,10 @@ async function debugProxy(req, res, phonePath) {
   const port = Number(body.port || DEFAULT_PORT);
   const token = typeof body.token === 'string' ? body.token : '';
   const payload = body.payload;
-  if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(host) || host.length > 253 || host.includes('..')) {
+  if (!isValidHost(host)) {
     return sendJson(res, 400, { ok: false, error: 'Invalid host' });
   }
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  if (!isValidPort(port)) {
     return sendJson(res, 400, { ok: false, error: 'Invalid port' });
   }
   if (!token || token.length > 4096) {
@@ -385,6 +382,13 @@ function serveStatic(req, res) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://localhost:${UI_PORT}`);
   try {
+    if (url.pathname.startsWith('/api/')) {
+      if (!isLocalRequest(req.headers, UI_PORT)) {
+        return sendJson(res, 403, { ok: false, error: 'Open DroidBridge locally to use this.' });
+      }
+      const problem = targetError({ host: url.searchParams.get('host'), port: url.searchParams.get('port') });
+      if (problem) return sendJson(res, 400, { ok: false, error: problem });
+    }
     if (req.method === 'POST' && url.pathname === '/api/window') {
       const id = url.searchParams.get('id');
       if (!id || !/^[a-f0-9-]{36}$/.test(id) || req.headers.origin !== 'http://127.0.0.1:' + UI_PORT) {
@@ -407,15 +411,6 @@ const server = http.createServer(async (req, res) => {
       };
       res.once('finish', done);
       res.once('close', done);
-    }
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Filename, X-Sha256',
-        'Access-Control-Max-Age': '86400'
-      });
-      return res.end();
     }
     if (req.method === 'POST' && url.pathname.startsWith('/api/files/')) {
       const data = await require('./files.js').transfer(req, url, UI_PORT);
@@ -440,7 +435,7 @@ const server = http.createServer(async (req, res) => {
       return await debugProxy(req, res, DEBUG_PROXY_PATHS[url.pathname]);
     }
     if (req.method === 'POST' && ['/api/pair/setup/start', '/api/pair/setup/result'].includes(url.pathname)) {
-      const { host, port = DEFAULT_PORT, value } = await readBody(req);
+      const { host, port = DEFAULT_PORT, value } = await readTargetBody(req);
       if (!host || typeof value !== 'string' || !value || value.length > 800) {
         return sendJson(res, 400, { error: 'Invalid setup request' });
       }
@@ -451,7 +446,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, result.status, data);
     }
     if (req.method === 'POST' && url.pathname === '/api/pair') {
-      const body = await readBody(req);
+      const body = await readTargetBody(req);
       const host = String(body.host || '');
       const port = Number(body.port || DEFAULT_PORT);
       const code = String(body.code || '');
@@ -493,7 +488,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/apk/install') {
-      const body = await readBody(req);
+      const body = await readTargetBody(req);
       const host = String(body.host || '');
       const port = Number(body.port || DEFAULT_PORT);
       const token = String(body.token || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, ''));
@@ -526,13 +521,12 @@ const server = http.createServer(async (req, res) => {
         if (!r.ok) {
           let msg = `HTTP ${r.status}`;
           try { const j = JSON.parse(buf.toString('utf8')); msg = j.error || j.message || msg; } catch {}
-          res.writeHead(r.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+          res.writeHead(r.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
           return res.end(JSON.stringify({ ok: false, error: msg }));
         }
         res.writeHead(200, {
           'Content-Type': r.headers.get('content-type') || 'image/jpeg',
           'Cache-Control': 'no-store',
-          'Access-Control-Allow-Origin': '*',
           'X-Frame-Width': r.headers.get('x-frame-width') || '',
           'X-Frame-Height': r.headers.get('x-frame-height') || ''
         });
@@ -553,7 +547,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/screen/restart') {
-      const body = await readBody(req);
+      const body = await readTargetBody(req);
       const host = String(body.host || ''); const port = Number(body.port || DEFAULT_PORT);
       const token = String(body.token || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, ''));
       if (!host || !token) return sendJson(res, 400, { ok: false, error: 'host and token are required' });
@@ -578,8 +572,7 @@ const server = http.createServer(async (req, res) => {
           'Content-Type': up.headers['content-type'] || 'multipart/x-mixed-replace; boundary=frame',
           'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
           'Pragma': 'no-cache',
-          'Connection': 'close',
-          'Access-Control-Allow-Origin': '*'
+          'Connection': 'close'
         });
         up.pipe(res);
         up.on('error', () => { try { res.end(); } catch {} });
@@ -598,7 +591,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404); res.end('Not found');
   } catch (e) {
     const msg = e && e.message ? e.message : String(e);
-    return sendJson(res, 500, { ok: false, error: msg });
+    return sendJson(res, e?.status || 500, { ok: false, error: msg });
   }
 });
 
