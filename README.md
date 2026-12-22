@@ -164,7 +164,7 @@ The 23 tools are:
 | `upload_apk` | Upload an APK from the PC to the phone |
 | `install_apk` | Install an APK that was uploaded |
 | `get_screen_status` | Check if screen sharing is on |
-| `restart_screen_capture` | Restart screen sharing, for example after rotation |
+| `restart_screen_capture` | Fit screen sharing to the current screen size, for example after rotation |
 | `get_screenshot` | Take a screenshot of the phone screen |
 | `get_debug_status` | Ask the phone for debug status and stored event counts over the encrypted debug channel |
 | `get_latest_crash` | Read the newest crash and stack trace from the phone |
@@ -173,11 +173,12 @@ The 23 tools are:
 | `wait_for_debug_event` | Wait for a crash, freeze or other event after a marker, with a timeout |
 | `get_debug_snapshot` | One call with counts, latest crash and freeze, perf summary, network failures and newest events |
 | `list_recent_debug_events` | List stored debug events newest first, for the latest evidence |
-| `install_and_launch` | Upload, install and launch an APK in one call, returning a fresh marker |
+| `install_and_launch` | Upload and install an APK, wait for confirmation on the phone, then launch it and return a fresh marker |
 | `get_debug_event` | Read one stored debug event by its ID |
 | `get_latest_freeze` | Read the newest main thread freeze and its stack trace |
 | `get_perf_summary` | Read the latest heap and CPU sample with recent min, max and average |
 | `list_network_failures` | List recent failed or slow network calls recorded by the SDK |
+| `run_debug_test_plan` | Run an ordered test plan of launches, waits and checks, and return a report |
 
 ## Build from source
 

@@ -7,7 +7,7 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/pairing.test.mjs test/debug.test.mjs test/agent-loop.test.mjs test/test-runner.test.mjs",
+    "test": "npm run build && node --test test/pairing.test.mjs test/debug.test.mjs test/agent-loop.test.mjs test/test-runner.test.mjs test/install.test.mjs",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js"
   },

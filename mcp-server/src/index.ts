@@ -10,6 +10,7 @@ import {
   type AgentLoopChannel,
 } from './agentLoop.js';
 import { runDebugTestPlan } from './testRunner.js';
+import { waitForInstall } from './install.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -301,7 +302,7 @@ server.tool('launch_app', 'Launch an installed app by package name through its l
   try { return ok(await launchApp(packageName)); } catch (e: any) { return err(e); }
 });
 
-server.tool('install_and_launch', 'Upload an APK, install it, then launch the app, in one call. Returns the upload result, install result, launch result and newestReceiveSequence, the fresh marker for waiting. Record the marker and wait only for events after it, so an old crash never counts as a new failure. The companion keeps the install packages permission for this, and Android may still ask for install confirmation on the phone. Android may still ask for install confirmation on the phone. If launch opened the old build, confirm the install on the phone, then call launch_app again for a fresh marker.', {
+server.tool('install_and_launch', 'Upload an APK, install it, then launch the app, in one call. Returns the upload result, install result, launch result and newestReceiveSequence, the fresh marker for waiting. Record the marker and wait only for events after it, so an old crash never counts as a new failure. Android asks for install confirmation on the phone, so tell the user to confirm it there. This waits up to 45 seconds for that and launches only after the install succeeded. If it times out, confirm the install on the phone, then call launch_app.', {
   apkPath: z.string().describe('Absolute path to APK on this machine'),
   packageName: z.string().regex(PACKAGE_NAME_PATTERN).describe('Android package name of the app in the APK, for example com.example.app')
 }, async ({ apkPath, packageName }) => {
@@ -318,6 +319,11 @@ server.tool('install_and_launch', 'Upload an APK, install it, then launch the ap
       if (install?.ok === false) {
         throw new Error(install.error || install.message || 'install failed');
       }
+      const apkId = encodeURIComponent(upload.apkId);
+      install = { ...install, ...await waitForInstall(async () => {
+        const current = await apiGet('/apk/status?apkId=' + apkId, true);
+        return { status: current.apk?.lastInstallStatus, message: current.apk?.lastInstallMessage };
+      }) };
     } catch (e: any) {
       throw new Error(
         stage + ' failed: ' + (e?.message || String(e)) +
@@ -337,11 +343,7 @@ server.tool('install_and_launch', 'Upload an APK, install it, then launch the ap
       install,
       launch,
       newestReceiveSequence: launch.newestReceiveSequence,
-      note: install?.status === 'started'
-        ? 'Install session started. Android may still ask for confirmation on the phone. ' +
-          'If launch opened the old build, confirm the install on the phone, then call ' +
-          'launch_app again for a fresh marker. Wait only for events after the marker.'
-        : 'Record newestReceiveSequence as the marker and wait only for events after it.',
+      note: 'Record newestReceiveSequence as the marker and wait only for events after it.',
     });
   } catch (e: any) { return err(e); }
 });
@@ -350,14 +352,15 @@ server.tool('get_screen_status', 'Get screen capture status (running, width, hei
   try { return ok(await apiGet('/screen/status', true)); } catch (e: any) { return err(e); }
 });
 
-server.tool('restart_screen_capture', 'Restart screen capture using the consent already granted on the phone. Use after phone rotation (e.g. landscape game). No phone tap needed if consent was granted once before.', {}, async () => {
+server.tool('restart_screen_capture', 'Fit screen capture to the current screen size. Use after phone rotation (e.g. landscape game). No phone tap is needed while screen sharing is running. On Android 14 and later a stopped share must be started again on the phone.', {}, async () => {
   try { return ok(await apiPost('/screen/restart', {}, true)); } catch (e: any) { return err(e); }
 });
 
-server.tool('get_screenshot', 'Capture the latest screen frame as a JPEG (base64). Requires screen sharing active on phone and pairing token.', {}, async () => {
+server.tool('get_screenshot', 'Capture the latest screen frame as a JPEG image. Requires screen sharing active on phone and pairing token.', {}, async () => {
   try {
     const { bytes, contentType } = await apiGetBytes('/screen', true);
-    return ok({ ok: true, contentType, bytes: bytes.length, base64: bytes.toString('base64') });
+    const mimeType = contentType.split(';')[0].trim();
+    return { content: [{ type: 'image' as const, data: bytes.toString('base64'), mimeType }] };
   } catch (e: any) { return err(e); }
 });
 

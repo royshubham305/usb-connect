@@ -1,4 +1,4 @@
-# DroidBridge examples index, alpha 8 local
+# DroidBridge examples index, alpha 8
 
 - Native minimal app: `examples/minimal-app`
 - Godot sample game: `examples/godot-sample`
@@ -7,6 +7,5 @@
 - Capacitor sample: `adapters/capacitor/example`
 - Agent test plan: `docs/examples/agent-test-plan.json`
 
-Downloads still point to alpha 7. Alpha 8 is local source until Shubham
-approves push and release. Editor, export and phone proof remain open for
+Downloads for alpha 8 are on the GitHub releases page. Editor, export and phone proof remain open for
 every adapter.
